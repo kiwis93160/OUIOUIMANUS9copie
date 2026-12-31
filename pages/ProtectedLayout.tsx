@@ -7,10 +7,18 @@ import { NotificationCounts } from '../types';
 import ReportModal from '../components/ReportModal';
 import { Menu } from 'lucide-react';
 import useSiteContent from '../hooks/useSiteContent';
+import { isPermissionGranted } from '../utils/navigation';
+import { PAYMENTS_PERMISSION_KEY } from '../constants';
+import { useAvisoPedidos } from '../contexts/AvisoPedidosContext';
+import AvisoPedidos from '../components/AvisoPedidos';
 
 const ProtectedLayout: React.FC = () => {
   const [isSidebarOpen, setSidebarOpen] = useState(false);
   const { role } = useAuth();
+  const veReporte = isPermissionGranted(role?.permissions?.['/resume-ventes']);
+  const veExistencias = isPermissionGranted(role?.permissions?.['/ingredients']);
+  const vePagos = role?.permissions?.[PAYMENTS_PERMISSION_KEY] === 'editor';
+  const { porValidar } = useAvisoPedidos();
   const [notifications, setNotifications] = useState<NotificationCounts | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const { content: siteContent } = useSiteContent();
@@ -22,7 +30,7 @@ const ProtectedLayout: React.FC = () => {
   useEffect(() => {
     const fetchNotifications = async () => {
       try {
-        const counts = await api.getNotificationCounts();
+        const counts = await api.getNotificationCounts({ conExistencias: veExistencias });
         setNotifications(counts);
       } catch (error) {
         console.error("Failed to fetch notifications", error);
@@ -39,7 +47,7 @@ const ProtectedLayout: React.FC = () => {
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [veExistencias]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -62,7 +70,7 @@ const ProtectedLayout: React.FC = () => {
         <Sidebar
           isOpen={isSidebarOpen}
           onClose={closeSidebar}
-          notifications={notifications}
+          notifications={notifications && porValidar !== null ? { ...notifications, pendingTakeaway: porValidar } : notifications}
           onReportClick={() => setIsReportModalOpen(true)}
         />
         <div className="app-main">
@@ -76,8 +84,11 @@ const ProtectedLayout: React.FC = () => {
               <Menu size={24} />
             </button>
             <h1 className="app-header__title">Bienvenido, {role?.name}</h1>
-            <div className="app-header__spacer md:hidden" aria-hidden="true" />
-            {/* Add other header elements like user menu here */}
+            {vePagos ? (
+              <AvisoPedidos enlace={isPermissionGranted(role?.permissions?.['/para-llevar'])} />
+            ) : (
+              <div className="app-header__spacer md:hidden" aria-hidden="true" />
+            )}
           </header>
           <main className="app-content">
             <div className="app-content__inner">
@@ -86,11 +97,13 @@ const ProtectedLayout: React.FC = () => {
           </main>
         </div>
       </div>
-      <ReportModal
-        isOpen={isReportModalOpen}
-        onClose={() => setIsReportModalOpen(false)}
-        whatsappNumber={reportWhatsappNumber}
-      />
+      {veReporte && (
+        <ReportModal
+          isOpen={isReportModalOpen}
+          onClose={() => setIsReportModalOpen(false)}
+          whatsappNumber={reportWhatsappNumber}
+        />
+      )}
     </>
   );
 };

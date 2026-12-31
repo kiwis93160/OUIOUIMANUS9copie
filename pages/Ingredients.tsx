@@ -10,6 +10,7 @@ import {
     convertPriceFromStorageToBase,
     getPriceDisplayLabel,
     getPriceDisplayUnitLabel,
+    getStockUnitLabel,
 } from '../utils/ingredientUnits';
 
 const Ingredients: React.FC = () => {
@@ -106,10 +107,10 @@ const Ingredients: React.FC = () => {
                                 <tr key={ing.id} className={`border-b hover:bg-gray-50 ${isLowStock ? 'bg-red-50' : ''}`}>
                                     <td className={`p-3 font-semibold ${isLowStock ? 'text-red-900' : 'text-gray-900'}`}>{ing.nom}</td>
                                     <td className={`p-3 font-bold ${isLowStock ? 'text-red-700' : 'text-gray-800'}`}>
-                                        {formatStockValue(ing.stock_actuel)} {ing.unite}
+                                        {formatStockValue(ing.stock_actuel)} {getStockUnitLabel(ing.unite)}
                                     </td>
                                     <td className={`p-3 ${isLowStock ? 'text-red-800' : 'text-gray-700'}`}>
-                                        {ing.stock_minimum} {ing.unite}
+                                        {ing.stock_minimum} {getStockUnitLabel(ing.unite)}
                                     </td>
                                     <td className={`p-3 ${isLowStock ? 'text-red-800' : 'text-gray-700'}`}>
                                         {formatCurrencyCOP(convertPriceFromStorageToBase(ing.unite, ing.prix_unitaire))} / {getPriceDisplayUnitLabel(ing.unite)}
@@ -210,6 +211,7 @@ const AddEditIngredientModal: React.FC<{ isOpen: boolean; onClose: () => void; o
             onClose();
         } catch (error) {
             console.error("Failed to save ingredient", error);
+            alert('No se pudo guardar el ingrediente. Revisa la conexión e inténtalo de nuevo.');
         } finally {
             setSubmitting(false);
         }
@@ -282,6 +284,7 @@ const ResupplyModal: React.FC<{ isOpen: boolean; onClose: () => void; onSuccess:
             onClose();
         } catch (error) {
             console.error("Failed to resupply ingredient", error);
+            alert(error instanceof Error ? error.message : 'No se pudo agregar la compra. Inténtalo de nuevo.');
         } finally {
             setSubmitting(false);
         }
@@ -291,7 +294,7 @@ const ResupplyModal: React.FC<{ isOpen: boolean; onClose: () => void; onSuccess:
         <Modal isOpen={isOpen} onClose={onClose} title={`Reabastecer: ${ingredient.nom}`}>
             <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                    <label htmlFor="quantity" className="block text-sm font-medium text-gray-700">Cantidad comprada ({ingredient.unite})</label>
+                    <label htmlFor="quantity" className="block text-sm font-medium text-gray-700">Cantidad comprada ({getStockUnitLabel(ingredient.unite)})</label>
                     <input type="number" id="quantity" min="0.01" step="0.01" value={quantity} onChange={e => {
                         const value = parseFloat(e.target.value);
                         setQuantity(Number.isNaN(value) ? 0 : value);
@@ -321,12 +324,16 @@ const DeleteModal: React.FC<{ isOpen: boolean; onClose: () => void; onSuccess: (
         setSubmitting(true);
         setErrorMessage(null);
         try {
-            await api.deleteIngredient(ingredient.id);
+            const { success } = await api.deleteIngredient(ingredient.id);
+            if (!success) {
+                setErrorMessage("No es posible eliminar este ingrediente porque se usa en al menos una receta.");
+                return;
+            }
             onSuccess();
             onClose();
         } catch (error) {
             console.error("Failed to delete ingredient", error);
-            setErrorMessage("No es posible eliminar este ingrediente porque se usa en al menos una receta.");
+            setErrorMessage("No se pudo eliminar. Revisa la conexión e inténtalo de nuevo.");
         } finally {
             setSubmitting(false);
         }

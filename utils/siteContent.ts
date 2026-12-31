@@ -658,6 +658,9 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
     supportPhoneNumber: '+57 323 809 0562',
     confirmationWhatsappNumber: '573238090562',
     reportWhatsappNumber: '573238090562',
+    paymentKey: '',
+    paymentHolder: '',
+    cashEnabled: false,
   },
   elementStyles: DEFAULT_ELEMENT_STYLES,
   elementRichText: DEFAULT_ELEMENT_RICH_TEXT,
@@ -754,6 +757,9 @@ const resolveOnlineOrderingSettings = (
     settings?.reportWhatsappNumber ?? null,
     fallback.reportWhatsappNumber,
   ),
+  paymentKey: resolveString(settings?.paymentKey ?? null, fallback.paymentKey ?? ''),
+  paymentHolder: resolveString(settings?.paymentHolder ?? null, fallback.paymentHolder ?? ''),
+  cashEnabled: typeof settings?.cashEnabled === 'boolean' ? settings.cashEnabled : fallback.cashEnabled ?? false,
 });
 
 export const sanitizeSiteContentInput = (content: SiteContent): SiteContent => ({
@@ -825,6 +831,9 @@ export const sanitizeSiteContentInput = (content: SiteContent): SiteContent => (
     supportPhoneNumber: trimOrEmpty(content.onlineOrdering.supportPhoneNumber),
     confirmationWhatsappNumber: trimOrEmpty(content.onlineOrdering.confirmationWhatsappNumber),
     reportWhatsappNumber: trimOrEmpty(content.onlineOrdering.reportWhatsappNumber),
+    paymentKey: trimOrEmpty(content.onlineOrdering.paymentKey ?? ''),
+    paymentHolder: trimOrEmpty(content.onlineOrdering.paymentHolder ?? ''),
+    cashEnabled: content.onlineOrdering.cashEnabled === true,
   },
   elementStyles: sanitizeElementStyles(content.elementStyles, DEFAULT_ELEMENT_STYLES),
   elementRichText: sanitizeElementRichText(content.elementRichText, DEFAULT_ELEMENT_RICH_TEXT),

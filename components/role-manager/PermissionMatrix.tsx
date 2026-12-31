@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
-import { Trash2 } from 'lucide-react';
-import { NAV_LINKS } from '../../constants';
+import { NAV_LINKS, PAYMENTS_PERMISSION_KEY } from '../../constants';
 import { Role } from '../../types';
 import { PermissionLevel } from './useRoleManager';
 
@@ -9,8 +8,6 @@ interface PermissionMatrixProps {
   permissions: Role['permissions'];
   onChange: (key: string, value: PermissionLevel) => void;
   getPermissionLabel: (key: string) => string;
-  customPermissions: Record<string, string>;
-  onRemoveCustomPermission?: (key: string) => void;
 }
 
 interface PermissionSection {
@@ -54,8 +51,6 @@ const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
   permissions,
   onChange,
   getPermissionLabel,
-  customPermissions,
-  onRemoveCustomPermission,
 }) => {
   const sections = useMemo<PermissionSection[]>(() => {
     if (permissionKeys.length === 0) {
@@ -63,12 +58,7 @@ const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
     }
 
     const navOrder = NAV_LINKS.map(link => link.permissionKey);
-    const navSet = new Set(navOrder);
     const navKeys = navOrder.filter(key => permissionKeys.includes(key));
-    const customKeys = permissionKeys
-      .filter(key => !navSet.has(key))
-      .sort((a, b) => getPermissionLabel(a).localeCompare(getPermissionLabel(b), 'es'));
-
     const computedSections: PermissionSection[] = [];
 
     if (navKeys.length > 0) {
@@ -79,22 +69,24 @@ const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
       });
     }
 
-    if (customKeys.length > 0) {
+    if (permissionKeys.includes(PAYMENTS_PERMISSION_KEY)) {
       computedSections.push({
-        id: 'custom',
-        title: 'Permisos personalizados',
-        keys: customKeys,
+        id: 'payments',
+        title: 'Pagos',
+        keys: [PAYMENTS_PERMISSION_KEY],
       });
     }
 
     return computedSections;
-  }, [getPermissionLabel, permissionKeys]);
+  }, [permissionKeys]);
 
   const applyBulkChange = (level: PermissionLevel) => {
     permissionKeys.forEach(key => {
+      // Los pagos no tienen "Solo lectura".
+      const target = key === PAYMENTS_PERMISSION_KEY && level === 'readonly' ? 'none' : level;
       const currentLevel = permissions[key] ?? 'none';
-      if (currentLevel !== level) {
-        onChange(key, level);
+      if (currentLevel !== target) {
+        onChange(key, target);
       }
     });
   };
@@ -161,27 +153,18 @@ const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
                   {section.keys.map(key => {
                     const currentValue = permissions[key] ?? 'none';
                     const inputName = `permission-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-                    const isCustom = key in customPermissions;
 
                     return (
                       <React.Fragment key={key}>
                         <div className="border-t border-gray-100 px-4 py-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="text-sm font-semibold text-gray-900">{getPermissionLabel(key)}</div>
-                            {isCustom && onRemoveCustomPermission && (
-                              <button
-                                type="button"
-                                onClick={() => onRemoveCustomPermission(key)}
-                                className="text-gray-700 transition-colors hover:text-red-600"
-                                title="Eliminar este permiso personalizado"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            )}
-                          </div>
+                          <div className="text-sm font-semibold text-gray-900">{getPermissionLabel(key)}</div>
                         </div>
                         {PERMISSION_LEVELS.map(level => {
                           const isActive = currentValue === level.value;
+
+                          if (key === PAYMENTS_PERMISSION_KEY && level.value === 'readonly') {
+                            return <div key={level.value} className="border-t border-l border-gray-100" />;
+                          }
 
                           return (
                             <div

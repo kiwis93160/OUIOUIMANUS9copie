@@ -31,12 +31,10 @@ const RoleManagerDialog: React.FC<RoleManagerDialogProps> = ({ isOpen, onClose }
     resetForm,
     getPermissionLabel,
     isPermissionGranted,
-    handleAddCustomPermission,
-    handleRemoveCustomPermission,
   } = useRoleManager({ isOpen, onClose });
 
   return (
-    <Modal isOpen={isOpen} onClose={handleClose} title="Gestion des rôles" size="xl">
+    <Modal isOpen={isOpen} onClose={handleClose} title="Gestión de roles" size="xl">
       <div className="flex flex-col gap-6">
         {statusMessage && (
           <div className="rounded-md bg-green-100 px-4 py-2 text-sm font-medium text-green-900">{statusMessage}</div>
@@ -68,8 +66,6 @@ const RoleManagerDialog: React.FC<RoleManagerDialogProps> = ({ isOpen, onClose }
               onInputChange={handleInputChange}
               onHomePageChange={handleHomePageChange}
               onPermissionChange={handlePermissionChange}
-              onAddCustomPermission={handleAddCustomPermission}
-              onRemoveCustomPermission={handleRemoveCustomPermission}
               onCancel={resetForm}
               isSubmitting={isSubmitting}
               hasAccessibleHomePage={hasAccessibleHomePage}

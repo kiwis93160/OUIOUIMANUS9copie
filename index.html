@@ -1,13 +1,150 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="es-CO">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OUIOUITACOS</title>
-    <link rel="icon" href="/vite.svg" type="image/svg+xml">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#6E0B2E">
+<meta name="format-detection" content="telephone=no,address=no,date=no">
+<title>OuiOui Tacos, tacos franceses en Barranquilla</title>
+<meta name="description" content="Tacos franceses a la plancha en Barranquilla, con papas y salsa queso fondu adentro. Pide a domicilio o recoge en la Cra 53 #75-98, dentro de Red Door.">
+<link rel="icon" type="image/webp" href="/cliente/img/logo.webp">
+<link rel="apple-touch-icon" href="/cliente/img/icono.png">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="es_CO">
+<meta property="og:site_name" content="OuiOui Tacos">
+<meta property="og:title" content="OuiOui Tacos, tacos franceses en Barranquilla">
+<meta property="og:description" content="Tacos franceses a la plancha, con papas y salsa queso fondu adentro. Pide a domicilio o recoge.">
+<meta property="og:url" content="https://posouioui.netlify.app/">
+<meta property="og:image" content="https://posouioui.netlify.app/cliente/img/compartir.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="font" type="font/woff2" href="/cliente/fuentes/caprasimo-latin-400-normal.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/cliente/fuentes/albert-sans-latin-wght-normal.woff2" crossorigin>
+<link rel="preload" as="image" href="/cliente/img/luz-color.webp">
+<link rel="preload" as="image" href="/cliente/img/luz-luces.webp">
+<link rel="preload" as="image" href="/cliente/img/luz-forma.webp">
+<script>/* alto de referencia. En pantallas táctiles se toma al cargar, con la barra del navegador abierta, y no cambia mientras se baja la página:
+   solo se recalcula si cambia el ancho (giro) o si aparece una ventana todavía más baja. Con ratón sigue a la ventana. */
+(function(){var d=document.documentElement,A=window.ALTO={v:0,w:0,t:-9e9,tactil:matchMedia('(pointer:coarse)').matches};
+function pon(){var e=document.createElement('div'),h=innerHeight,s;if(A.tactil&&window.CSS&&CSS.supports('height','1svh')){e.style.cssText='position:absolute;visibility:hidden;height:100svh';d.appendChild(e);s=e.offsetHeight;d.removeChild(e);if(s>0)h=Math.min(h,s)}
+A.w=innerWidth;A.v=h;if(A.tactil&&h>0){d.style.setProperty('--vh',h/100+'px');d.style.setProperty('--cola','160px')}
+var c=A.w<600&&!(A.w>479&&h<561&&A.w>h);d.classList.toggle('corta',c&&h<791);d.classList.toggle('muycorta',c&&h<701)}
+A.mira=function(){var n=performance.now(),f=document.activeElement;if(!A.tactil){pon();return true}
+if(innerWidth!==A.w)A.t=n;else if(n-A.t>900&&!(innerHeight<A.v-1&&innerHeight>A.v*.75&&!(f&&/INPUT|TEXTAREA/.test(f.tagName))))return false;pon();return true};
+pon()})();</script>
+<link rel="stylesheet" href="/cliente/panel.css">
+<link rel="stylesheet" href="/cliente/estilo.css">
+<link rel="stylesheet" href="/cliente/carta.css">
+<link rel="stylesheet" href="/cliente/pie.css">
+<link rel="stylesheet" href="/cliente/estados.css">
 </head>
 <body>
-    <div id="root"></div>
-    <script type="module" src="/index.tsx"></script>
+<noscript><p style="position:fixed;left:0;right:0;top:0;z-index:999;margin:0;padding:16px;background:#3A0617;color:#FFF1DC;font:16px/1.4 sans-serif">Activa JavaScript para ver la carta y pedir, o escríbenos por WhatsApp al 323 809 0562.</p></noscript>
+<a class="salto" href="#carta">Ir a la carta</a>
+<a class="aviso" href="#chiqui" data-2x1><b>2x1 en Chiqui</b> <span data-cuando>hoy de 6 a 10&nbsp;p.&nbsp;m.</span></a>
+<header class="barra" id="barra">
+  <a class="marca" href="#inicio" aria-label="OuiOui Tacos, inicio"><img src="/cliente/img/logo.webp" alt=""></a>
+  <p class="estado" data-estado></p>
+  <nav aria-label="Secciones"><a href="#combo">Combo</a><a href="#oui">Los OUI</a><a href="#packs">Para compartir</a><a href="#carta">La carta</a></nav>
+  <a class="bt bt-barra" href="#carta">Pedir</a>
+  <button class="bolsa" data-panel="pedido" data-carrito data-si-carrito aria-label="Ver tu pedido"><span data-ico="shopping-bag"></span><b data-n>0</b></button>
+</header>
+
+<main>
+<section class="hero f-rojo" id="inicio" data-prod>
+  <canvas class="luz" aria-hidden="true"></canvas>
+  <div class="techo"><div class="lampara"><button class="asa" aria-label="Mover la lámpara"></button></div></div>
+  <div class="hero-t">
+    <h1><span><i>Se</i></span> <span><i>derrite</i></span> <span><i>por ti</i></span></h1>
+    <p>Tacos franceses a la plancha, con papas y salsa queso fondu adentro. Desde <span data-v="desde">$27.000</span>.</p>
+    <a class="bt" href="#carta">Pedir</a>
+  </div>
+  <div class="hero-p" data-hero><span class="tc"><canvas width="1400" height="1108" role="img" aria-label="Costeño gratinado con mozzarella y tocineta, partido en dos, con el queso escurriendo"></canvas></span>
+    <button class="sello-b" data-ficha="costeno" data-sello="Costeño|$43.000" data-sv="costeno" aria-label="Costeño. Ver el plato"></button></div>
+  <canvas class="queso" data-queso="4" aria-hidden="true"></canvas>
+</section>
+
+<section class="combo f-cre" id="combo">
+  <div class="combo-t">
+    <h2>Hazlo combo</h2>
+    <p>Súmale Papas Parisina y Coca-Cola a cualquier OUI.</p>
+    <p class="gran"><b>+<span data-v="combo">$10.000</span></b><s data-v="combo.antes">$20.000</s></p>
+    <button class="bt" data-armar>Armar mi combo</button>
+  </div>
+  <div class="combo-p"><img class="esc" src="/cliente/img/e-combo.webp" loading="lazy" decoding="async" width="1300" height="1071" alt="Una Coca-Cola de 400 ml y un tazón de Papas Parisina con salsa queso fondu, juntos en una tabla de madera clara"><span class="sello-b ahorro" data-sello="Ahorras|$10.000" data-sv="combo.ahorro"></span></div>
+</section>
+
+<div class="cinta" aria-label="Promociones"><div class="cinta-m" data-cinta></div></div>
+
+<section class="arma f-nar" id="arma" data-prod>
+  <div class="escena">
+    <h2 class="arma-h">Un taco francés se arma así</h2>
+    <ul class="ingr" data-arma></ul>
+    <div class="caja3">
+      <div class="plan" aria-hidden="true"></div>
+      <canvas class="mesa" aria-hidden="true"></canvas>
+      <div class="taco3" role="img" aria-label="Taco francés dorado a la plancha y partido en dos: una mitad se levanta sobre la otra y la salsa queso fondu escurre entre el pollo, las papas, los champiñones y los jalapeños"></div>
+      <canvas class="queso-c" aria-hidden="true"></canvas>
+      <div class="humo" aria-hidden="true"><img alt=""><img alt=""></div>
+      <ul class="notas"></ul>
+    </div>
+    <p class="frase"><span>Se cierra,</span> <span>va a la plancha</span> <span>y se parte en dos.</span></p>
+  </div>
+  <canvas class="queso" data-queso="11" aria-hidden="true"></canvas>
+</section>
+
+<section class="dosx f-rojo" id="chiqui" data-prod data-2x1>
+  <div class="dosx-p"><p class="num" aria-hidden="true">2x1</p><img class="esc" src="/cliente/img/e-dosx.webp" loading="lazy" decoding="async" width="1360" height="734" alt="Dos tacos Chiqui, cada uno partido en dos, con pollo, maíz, papas y salsa queso fondu, juntos sobre una hoja de papel"></div>
+  <div class="dosx-t">
+    <h2>Dos Chiqui, pagas uno</h2>
+    <p data-cuando=". Maíz dulce, pollo marinado, papas y salsa queso fondu.">Hoy de 6 a 10&nbsp;p.&nbsp;m. Maíz dulce, pollo marinado, papas y salsa queso fondu.</p>
+    <p class="gran"><b data-v="chiqui">$27.000</b><s data-v="chiqui.dos">$54.000</s></p>
+    <button class="bt" data-add="chiqui" data-dos>Agregar los dos</button>
+  </div>
+</section>
+
+<section class="oui" id="oui">
+  <h2>Elige tu OUI</h2>
+  <div class="oui-r" data-oui></div>
+</section>
+
+<section class="packs" id="packs">
+  <canvas class="queso arriba" data-queso="23" aria-hidden="true"></canvas>
+  <article class="duo f-vino" data-prod>
+    <div class="duo-p"><img class="esc" src="/cliente/img/e-duo.webp" loading="lazy" decoding="async" width="1360" height="952" alt="Un Costeño gratinado, un Crispy, un tazón de Papas Parisina y dos Coca-Cola de 400 ml, juntos en una tabla de roble"><span class="sello-b ahorro" data-sello="Ahorras|$17.000" data-sv="duo.ahorro"></span></div>
+    <div class="duo-t"><h2>Dúo OUI</h2><p>Para dos: Costeño, Crispy, Papas Parisina y 2 Coca-Cola.</p><p class="gran"><b data-v="duo">$89.000</b><s data-v="duo.antes">$106.000</s></p><button class="bt" data-pack="duo">Agregar el dúo</button></div>
+  </article>
+  <article class="parche" data-prod>
+    <img class="parche-f" src="/cliente/img/e-cenital.webp" loading="lazy" decoding="async" alt="El parche visto desde arriba: cuatro tacos partidos en dos, cada uno sobre su papel, un tazón de papas con queso y tocineta, y cuatro vasos de Coca-Cola">
+    <span class="sello-b ahorro" data-sello="Ahorras|$27.000" data-sv="parche.ahorro"></span>
+    <div class="parche-t f-vino"><h2>El parche</h2><p>Para cuatro: Bacon cheese, Porky, Sugar, Chiqui, Papas New York y 4 Coca-Cola.</p><p class="gran"><b data-v="parche">$149.000</b><s data-v="parche.antes">$176.000</s></p><button class="bt" data-pack="parche">Agregar el parche</button></div>
+  </article>
+</section>
+
+<section class="carta f-cre" id="carta">
+  <div class="carta-l"><h2>La carta</h2><div class="metas" data-metas></div></div>
+  <nav class="tabs" data-tabs aria-label="Categorías de la carta"></nav>
+  <div class="lista" data-lista></div>
+</section>
+</main>
+
+<footer class="pie f-vino">
+  <canvas class="queso arriba" data-queso="37" aria-hidden="true"></canvas>
+  <div class="pie-esc">
+    <p class="pie-g"><span>Di</span> <span>oui</span></p>
+    <div class="pie-yo"><i class="pie-sombra" aria-hidden="true"></i><img class="masc" src="/cliente/img/mascota.webp" loading="lazy" decoding="async" width="414" height="560" alt=""></div>
+  </div>
+  <div class="pie-d"><p><b>Cra 53 #75-98</b><br>Dentro de Red Door, Barranquilla</p><p><b>Martes a domingo</b><br>Domicilios de 11:30&nbsp;a.&nbsp;m. a 11:00&nbsp;p.&nbsp;m.</p><p><b>WhatsApp</b><br><a data-wa-pie href="https://wa.me/573238090562" target="_blank" rel="noopener">323 809 0562</a></p></div>
+</footer>
+
+<div class="pulgar" id="pulgar" data-si-carrito>
+  <a class="p-pedir" href="#carta">Pedir</a>
+  <button class="p-ver" data-panel="pedido" data-carrito><span class="p-n" data-n>0</span><span>Ver mi pedido</span><b data-total></b></button>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"><canvas aria-hidden="true"></canvas><p></p></div>
+<div class="ficha" id="ficha" role="dialog" aria-modal="true" aria-label="Plato" hidden></div>
+
+<script type="module" src="/cliente/inicio.js"></script>
 </body>
 </html>

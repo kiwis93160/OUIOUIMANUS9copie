@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ConfirmationModalProps {
@@ -18,13 +19,14 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   onConfirm,
   title,
   message,
-  confirmLabel = 'Confirmer',
-  cancelLabel = 'Annuler',
+  confirmLabel = 'Confirmar',
+  cancelLabel = 'Cancelar',
   confirmButtonClass = 'bg-brand-primary hover:bg-brand-primary-dark'
 }) => {
   if (!isOpen) return null;
 
-  return (
+  // Fuera del panel de la página: dentro, « fixed » se mide sobre el panel y la ventana queda fuera de la vista.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
       <div className="bg-white rounded-lg shadow-xl w-full max-w-md overflow-hidden">
         <div className="flex justify-between items-center p-6 border-b">
@@ -55,7 +57,8 @@ const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

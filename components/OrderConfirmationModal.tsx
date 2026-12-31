@@ -189,7 +189,7 @@ const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
                   ))}
                 </div>
               )}
-              {order.total_discount && order.total_discount > 0 && (
+              {(order.total_discount ?? 0) > 0 && (
                 <div className="flex justify-between items-center text-green-600">
                   <span>Descuento total:</span>
                   <span>- {formatCurrencyCOP(order.total_discount)}</span>

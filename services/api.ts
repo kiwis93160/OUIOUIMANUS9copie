@@ -1,10 +1,8 @@
 import { supabase } from './supabaseClient';
 import { normalizeCloudinaryImageUrl, resolveProductImageUrl } from './cloudinary';
 import { clearRoleLoginsBefore, fetchRoleLoginsSince, logRoleLogin } from './roleLogins';
-import { recordPromotionUsagesForOrder } from './promotionsApi';
 
 import {
-  Role,
   Table,
   Order,
   KitchenTicket,
@@ -26,24 +24,23 @@ import {
   WeeklySchedule,
   IngredientUsageStat,
 } from '../types';
-import { ROLE_HOME_PAGE_META_KEY, ROLES, SITE_CUSTOMIZER_PERMISSION_KEY } from '../constants';
 import { resolveSiteContent, sanitizeSiteContentInput } from '../utils/siteContent';
+import { resolveDeliveryRevenue, resolveOrderTotals, sumOrderItems, type OrderTotals } from '../utils/orderTotals';
+import { absorbChange, planOrderItemChanges, type OrderItemChange } from '../utils/orderMerge';
+import { PLATO_EMPEZADO } from '../utils/platoEmpezado';
+import { convertPriceToUsageUnit } from '../utils/ingredientUnits';
+import { formatCurrencyCOP } from '../utils/formatIntegerAmount';
+import { estadoMesa } from '../utils/sala';
 import {
-  convertPriceToUsageUnit,
-  convertUsageQuantityToStockUnit,
-} from '../utils/ingredientUnits';
-
-type SupabasePermissions = Role['permissions'] & {
-  [key in typeof ROLE_HOME_PAGE_META_KEY]?: string;
-};
-
-type SupabaseRoleRow = {
-  id: string;
-  name: string;
-  pin?: string | null;
-  permissions: SupabasePermissions | null;
-
-};
+  anotarMovimientos,
+  confirmarMovimientos,
+  dejarEnDuda,
+  descartarMovimientos,
+  nuevoUuid,
+  procesarExistencias,
+  reanudarExistencias,
+  resolverMovimientos,
+} from './existencias';
 
 type SupabaseTableRow = {
   id: string;
@@ -58,15 +55,12 @@ type SupabaseOrderMetaRow = {
   id: string;
   estado_cocina: Order['estado_cocina'];
   date_envoi_cuisine: string | null;
+  date_creation: string | null;
 };
 
 type SupabaseRecipeRow = {
   ingredient_id: string;
   qte_utilisee: number;
-};
-
-type SupabaseProductRecipeUsageRow = SupabaseRecipeRow & {
-  product_id: string;
 };
 
 type SupabaseProductRow = {
@@ -108,12 +102,15 @@ type SupabaseOrderItemRow = {
   excluded_ingredients: string[] | null;
   commentaire: string | null;
   estado: OrderItem['estado'];
+  preparacion?: OrderItem['preparacion'] | null;
   date_envoi: string | null;
   selected_extras?: SelectedProductExtraOption[] | null;
 };
 
 type SupabaseOrderRow = {
   id: string;
+  numero?: number | null;
+  domicilio?: number | null;
   type: Order['type'];
   table_id: string | null;
   table_nom: string | null;
@@ -204,8 +201,9 @@ const ensureOrdersRealtimeSubscription = () => {
   }
 
   try {
-    ordersRealtimeChannel = supabase
-      .channel('orders-updates')
+    const canal = supabase.channel('orders-updates');
+    ordersRealtimeChannel = canal;
+    canal
       .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => publishEvent('orders_updated'))
       .on(
         'postgres_changes',
@@ -218,8 +216,17 @@ const ensureOrdersRealtimeSubscription = () => {
         () => publishEvent('orders_updated'),
       )
       .subscribe(status => {
-        if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
+        if (status === 'SUBSCRIBED') {
+          publishEvent('orders_updated'); // lo que cambió mientras no había canal
+        }
+        // CHANNEL_ERROR y TIMED_OUT: el SDK vuelve a intentar solo. CLOSED: el servidor cerró el canal, hay que abrir otro.
+        if (status === 'CLOSED' && ordersRealtimeChannel === canal) {
           ordersRealtimeChannel = null;
+          setTimeout(() => {
+            if (eventListeners.orders_updated?.length) {
+              ensureOrdersRealtimeSubscription();
+            }
+          }, 5_000);
         }
       });
   } catch (error) {
@@ -240,6 +247,16 @@ const unwrapMaybe = <T>(response: SupabaseResponse<T | null>): T | null => {
   }
   return response.data ?? null;
 };
+
+const unwrapOr = <T>(response: { data: unknown; error: { message: string } | null }, context: string): T => {
+  if (response.error) {
+    throw new Error(`${context}: ${response.error.message}`);
+  }
+  return response.data as T;
+};
+
+/** sales.id no acepta el identificador del plato (columna numérica o generada por la base). */
+const SALES_ID_NOT_WRITABLE_CODES = new Set(['22P02', '42804', '428C9']);
 
 const toTimestamp = (value?: string | null): number | undefined => {
   if (!value) {
@@ -284,81 +301,19 @@ const calculateCost = (recipe: RecipeItem[], ingredientMap: Map<string, Ingredie
   }, 0);
 };
 
-const extractPermissions = (
-  permissions: SupabaseRoleRow['permissions'],
-): { permissions: Role['permissions']; homePage?: string } => {
-  if (!permissions) {
-    return { permissions: {}, homePage: undefined };
-  }
-
-  const { [ROLE_HOME_PAGE_META_KEY]: homePage, ...permissionLevels } = permissions;
-
-  return {
-    permissions: permissionLevels as Role['permissions'],
-    homePage: typeof homePage === 'string' ? homePage : undefined,
-  };
-};
-
-const mergeHomePageIntoPermissions = (
-  permissions: Role['permissions'],
-  homePage?: string,
-): SupabasePermissions => {
-  const payload: SupabasePermissions = { ...permissions };
-
-  if (homePage) {
-    payload[ROLE_HOME_PAGE_META_KEY] = homePage;
-  } else {
-    delete payload[ROLE_HOME_PAGE_META_KEY];
-  }
-
-  return payload;
-};
-
-const isAdminRoleName = (name?: string | null): boolean => {
-  if (!name) {
-    return false;
-  }
-
-  const normalized = name.trim().toLowerCase();
-  return normalized === ROLES.ADMIN || normalized === 'administrateur';
-};
-
-const withSiteCustomizerPermission = (
-  permissions: Role['permissions'],
-  roleName?: string | null,
-): Role['permissions'] => {
-  const normalized: Role['permissions'] = { ...permissions };
-  if (!(SITE_CUSTOMIZER_PERMISSION_KEY in normalized)) {
-    normalized[SITE_CUSTOMIZER_PERMISSION_KEY] = isAdminRoleName(roleName) ? 'editor' : 'none';
-  }
-
-  return normalized;
-};
-
-const mapRoleRow = (row: SupabaseRoleRow, includePin: boolean): Role => {
-  const { permissions, homePage } = extractPermissions(row.permissions);
-  const normalizedPermissions = withSiteCustomizerPermission(permissions, row.name);
-  const role: Role = {
-    id: row.id,
-    name: row.name,
-    homePage,
-    permissions: normalizedPermissions,
-
-  };
-
-  if (includePin && row.pin) {
-    role.pin = row.pin;
-  }
-
-  return role;
-};
+/** Versión (fecha de guardado) de cada contenido leído: permite saber si otra persona guardó después. */
+const siteContentVersions = new WeakMap<SiteContent, string>();
 
 const mapSiteContentRow = (row: SupabaseSiteContentRow | null): SiteContent | null => {
   if (!row?.content) {
     return null;
   }
 
-  return resolveSiteContent(row.content);
+  const content = resolveSiteContent(row.content);
+  if (row.id === SITE_CONTENT_SINGLETON_ID && row.updated_at) {
+    siteContentVersions.set(content, row.updated_at);
+  }
+  return content;
 };
 
 const mapIngredientRow = (row: SupabaseIngredientRow): Ingredient => ({
@@ -408,150 +363,6 @@ const mapProductRow = (row: SupabaseProductRow, ingredientMap?: Map<string, Ingr
 const isUuid = (value?: string | null): value is string =>
   !!value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
-const resolveExtraUsageQuantity = (
-  extra: SelectedProductExtraOption,
-  recipe: SupabaseProductRecipeUsageRow[] | undefined,
-): number => {
-  const explicitUsage = toNumber(extra.ingredient_usage);
-  if (explicitUsage !== undefined && explicitUsage > 0) {
-    return explicitUsage;
-  }
-
-  const recipeMatch = recipe?.find(entry => entry.ingredient_id === extra.ingredient_id);
-  if (recipeMatch && Number.isFinite(recipeMatch.qte_utilisee) && recipeMatch.qte_utilisee > 0) {
-    return recipeMatch.qte_utilisee;
-  }
-
-  return 1;
-};
-
-const deductIngredientsStockForOrderItems = async (items: OrderItem[]): Promise<void> => {
-  const productItems = items.filter(item => isUuid(item.produitRef) && item.quantite > 0);
-
-  if (productItems.length === 0) {
-    return;
-  }
-
-  const productIds = Array.from(new Set(productItems.map(item => item.produitRef)));
-
-  const recipesResponse = await supabase
-    .from('product_recipes')
-    .select('product_id, ingredient_id, qte_utilisee')
-    .in('product_id', productIds);
-
-  const recipeRows = unwrap<SupabaseProductRecipeUsageRow[]>(
-    recipesResponse as SupabaseResponse<SupabaseProductRecipeUsageRow[]>,
-  );
-
-  if (!recipeRows || recipeRows.length === 0) {
-    return;
-  }
-
-  const recipeMap = new Map<string, SupabaseProductRecipeUsageRow[]>();
-  for (const row of recipeRows) {
-    if (!recipeMap.has(row.product_id)) {
-      recipeMap.set(row.product_id, []);
-    }
-    recipeMap.get(row.product_id)!.push(row);
-  }
-
-  const consumptionMap = new Map<string, number>();
-
-  for (const item of productItems) {
-    const recipe = recipeMap.get(item.produitRef);
-    if (!recipe) {
-      continue;
-    }
-
-    const excluded = new Set(item.excluded_ingredients ?? []);
-
-    for (const recipeItem of recipe) {
-      if (excluded.has(recipeItem.ingredient_id)) {
-        continue;
-      }
-
-      const usage = recipeItem.qte_utilisee * item.quantite;
-      if (!Number.isFinite(usage) || usage <= 0) {
-        continue;
-      }
-
-      consumptionMap.set(
-        recipeItem.ingredient_id,
-        (consumptionMap.get(recipeItem.ingredient_id) ?? 0) + usage,
-      );
-    }
-
-    if (item.selected_extras && item.selected_extras.length > 0) {
-      for (const extra of item.selected_extras) {
-        if (!extra.ingredient_id) {
-          continue;
-        }
-
-        const extraUsage = resolveExtraUsageQuantity(extra, recipe);
-        const usage = extraUsage * item.quantite;
-        if (!Number.isFinite(usage) || usage <= 0) {
-          continue;
-        }
-
-        consumptionMap.set(
-          extra.ingredient_id,
-          (consumptionMap.get(extra.ingredient_id) ?? 0) + usage,
-        );
-      }
-    }
-  }
-
-  if (consumptionMap.size === 0) {
-    return;
-  }
-
-  const ingredientIds = Array.from(consumptionMap.keys());
-
-  const ingredientsResponse = await supabase
-    .from('ingredients')
-    .select('id, unite, stock_actuel')
-    .in('id', ingredientIds);
-
-  const ingredientRows = unwrap<SupabaseIngredientRow[]>(
-    ingredientsResponse as SupabaseResponse<SupabaseIngredientRow[]>,
-  );
-
-  const updates: Array<{ id: string; stock_actuel: number }> = [];
-
-  for (const row of ingredientRows) {
-    const usage = consumptionMap.get(row.id) ?? 0;
-    const usageInStockUnit = convertUsageQuantityToStockUnit(row.unite, usage);
-    if (usageInStockUnit <= 0) {
-      continue;
-    }
-
-    const currentStock = toNumber(row.stock_actuel) ?? 0;
-    const newStock = Math.max(currentStock - usageInStockUnit, 0);
-
-    if (Math.abs(newStock - currentStock) < 0.000001) {
-      continue;
-    }
-
-    updates.push({ id: row.id, stock_actuel: newStock });
-  }
-
-  if (updates.length === 0) {
-    return;
-  }
-
-  await Promise.all(
-    updates.map(update =>
-      supabase
-        .from('ingredients')
-        .update({ stock_actuel: update.stock_actuel })
-        .eq('id', update.id)
-        .select('id')
-        .single()
-        .then(response => unwrap(response as SupabaseResponse<{ id: string }>)),
-    ),
-  );
-};
-
 const mapOrderItemRow = (row: SupabaseOrderItemRow): OrderItem => ({
   id: row.id,
   produitRef: row.produit_id,
@@ -561,132 +372,18 @@ const mapOrderItemRow = (row: SupabaseOrderItemRow): OrderItem => ({
   excluded_ingredients: row.excluded_ingredients ?? [],
   commentaire: row.commentaire ?? '',
   estado: row.estado,
+  preparacion: row.preparacion ?? undefined,
   date_envoi: toTimestamp(row.date_envoi),
   selected_extras: row.selected_extras ?? undefined,
 });
 
-const areArraysEqual = (a: string[], b: string[]): boolean => {
-  if (a.length !== b.length) {
-    return false;
-  }
-
-  return a.every((value, index) => value === b[index]);
-};
-
-const normalizeSelectedExtrasForComparison = (extras?: SelectedProductExtraOption[]) => {
-  if (!extras || extras.length === 0) {
-    return [] as string[];
-  }
-
-  return extras
-    .map(extra => `${extra.extraName}:::${extra.optionName}:::${extra.price}`)
-    .sort();
-};
-
-const areSelectedExtrasEqual = (
-  a?: SelectedProductExtraOption[],
-  b?: SelectedProductExtraOption[],
-): boolean => {
-  const normalizedA = normalizeSelectedExtrasForComparison(a);
-  const normalizedB = normalizeSelectedExtrasForComparison(b);
-
-  return areArraysEqual(normalizedA, normalizedB);
-};
-
-const areOrderItemsEquivalent = (a: OrderItem, b: OrderItem): boolean => {
-  if (
-    a.produitRef !== b.produitRef ||
-    a.nom_produit !== b.nom_produit ||
-    a.prix_unitaire !== b.prix_unitaire ||
-    a.quantite !== b.quantite ||
-    a.commentaire !== b.commentaire ||
-    a.estado !== b.estado
-  ) {
-    return false;
-  }
-
-  const excludedIngredientsA = [...a.excluded_ingredients].sort();
-  const excludedIngredientsB = [...b.excluded_ingredients].sort();
-
-  if (!areArraysEqual(excludedIngredientsA, excludedIngredientsB)) {
-    return false;
-  }
-
-  return areSelectedExtrasEqual(a.selected_extras, b.selected_extras);
-};
-
-const areOrderItemsSameLine = (a: OrderItem, b: OrderItem): boolean => {
-  if (
-    a.produitRef !== b.produitRef ||
-    a.nom_produit !== b.nom_produit ||
-    a.prix_unitaire !== b.prix_unitaire ||
-    (a.commentaire ?? '') !== (b.commentaire ?? '') ||
-    (a.estado ?? 'en_attente') !== (b.estado ?? 'en_attente')
-  ) {
-    return false;
-  }
-
-  const excludedIngredientsA = [...(a.excluded_ingredients ?? [])].sort();
-  const excludedIngredientsB = [...(b.excluded_ingredients ?? [])].sort();
-
-  if (!areArraysEqual(excludedIngredientsA, excludedIngredientsB)) {
-    return false;
-  }
-
-  return areSelectedExtrasEqual(a.selected_extras, b.selected_extras);
-};
-
-const resolveIncomingItemsWithPersistedIds = (
-  incomingItems: OrderItem[],
-  existingItems: OrderItem[],
-): OrderItem[] => {
-  const availableExistingItems = [...existingItems];
-
-  return incomingItems.map(incomingItem => {
-    if (isUuid(incomingItem.id)) {
-      const directMatchIndex = availableExistingItems.findIndex(item => item.id === incomingItem.id);
-      if (directMatchIndex !== -1) {
-        availableExistingItems.splice(directMatchIndex, 1);
-      }
-      return incomingItem;
-    }
-
-    const equivalentExistingIndex = availableExistingItems.findIndex(existingItem =>
-      areOrderItemsSameLine(existingItem, incomingItem),
-    );
-
-    if (equivalentExistingIndex === -1) {
-      return incomingItem;
-    }
-
-    const [equivalentExistingItem] = availableExistingItems.splice(equivalentExistingIndex, 1);
-    return {
-      ...incomingItem,
-      id: equivalentExistingItem.id,
-    };
-  });
-};
-
-const reorderOrderItems = (referenceItems: OrderItem[], itemsToReorder: OrderItem[]): OrderItem[] => {
-  const remaining = [...itemsToReorder];
-  const ordered: OrderItem[] = [];
-
-  referenceItems.forEach(referenceItem => {
-    const matchIndex = remaining.findIndex(item => areOrderItemsEquivalent(item, referenceItem));
-    if (matchIndex !== -1) {
-      ordered.push(remaining.splice(matchIndex, 1)[0]);
-    }
-  });
-
-  return [...ordered, ...remaining];
-};
-
 const mapOrderRow = (row: SupabaseOrderRow): Order => {
   const items = (row.order_items ?? []).map(mapOrderItemRow);
-  const total = toNumber(row.total);
   const profit = toNumber(row.profit);
   const order: Order = {
     id: row.id,
+    numero: row.numero ?? undefined,
+    domicilio: toNumber(row.domicilio) ?? 0,
     type: row.type,
     table_id: row.table_id ?? undefined,
     table_nom: row.table_nom ?? undefined,
@@ -699,7 +396,13 @@ const mapOrderRow = (row: SupabaseOrderRow): Order => {
     date_servido: toTimestamp(row.date_servido),
     payment_status: row.payment_status,
     items,
-        total: total ?? 0,
+    ...resolveOrderTotals({
+      type: row.type,
+      items,
+      subtotal: toNumber(row.subtotal),
+      total_discount: toNumber(row.total_discount),
+      total: toNumber(row.total),
+    }),
     profit: profit,
     payment_method: row.payment_method ?? undefined,
     payment_receipt_url: row.payment_receipt_url ?? undefined,
@@ -714,8 +417,6 @@ const mapOrderRow = (row: SupabaseOrderRow): Order => {
     };
   }
 
-  order.subtotal = toNumber(row.subtotal) ?? 0;
-  order.total_discount = toNumber(row.total_discount) ?? 0;
   order.promo_code = row.promo_code ?? undefined;
   order.applied_promotions = row.applied_promotions ? (typeof row.applied_promotions === 'string' ? JSON.parse(row.applied_promotions) : row.applied_promotions) : [];
 
@@ -840,7 +541,7 @@ const aggregateIngredientAdjustments = (
       if (item.excluded_ingredients && item.excluded_ingredients.length > 0) {
         for (const ingredientId of item.excluded_ingredients) {
           const ingredient = ingredientMap.get(ingredientId);
-          const name = ingredient?.nom ?? 'Ingrédient retiré';
+          const name = ingredient?.nom ?? 'Ingrediente retirado';
           const stat = ensureStatEntry(removed, ingredientId, name, ingredient?.unite);
           stat.occurrences += quantity;
         }
@@ -874,38 +575,9 @@ const mapSaleRow = (row: SupabaseSaleRow): Sale => ({
   saleDate: toTimestamp(row.sale_date) ?? Date.now(),
 });
 
-const resolveTableStatut = (
-  row: SupabaseTableRow,
-  meta?: { estado_cocina?: Order['estado_cocina'] },
-): Table['statut'] => {
-  if (!row.commande_id) {
-    return 'libre';
-  }
-
-  const estadoCocina = meta?.estado_cocina;
-
-  if (!estadoCocina || estadoCocina === 'no_enviado') {
-    return 'libre';
-  }
-
-  if (estadoCocina === 'listo') {
-    return 'para_entregar';
-  }
-
-  if (estadoCocina === 'servido' || estadoCocina === 'entregada') {
-    return 'para_pagar';
-  }
-
-  if (row.statut === 'para_entregar' || row.statut === 'para_pagar') {
-    return row.statut;
-  }
-
-  return 'en_cuisine';
-};
-
 const mapTableRow = (
   row: SupabaseTableRow,
-  orderMeta: Map<string, { estado_cocina?: Order['estado_cocina']; date_envoi_cuisine?: number }>,
+  orderMeta: Map<string, { estado_cocina?: Order['estado_cocina']; date_envoi_cuisine?: number; date_creation?: number }>,
 ): Table => {
   const meta = row.commande_id ? orderMeta.get(row.commande_id) : undefined;
 
@@ -913,7 +585,7 @@ const mapTableRow = (
     id: row.id,
     nom: row.nom,
     capacite: row.capacite,
-    statut: resolveTableStatut(row, meta),
+    statut: estadoMesa(row, meta?.estado_cocina),
     commandeId: row.commande_id ?? undefined,
     couverts: row.commande_id ? row.couverts ?? undefined : undefined,
   };
@@ -921,6 +593,7 @@ const mapTableRow = (
   if (table.commandeId && meta) {
     table.estado_cocina = meta.estado_cocina;
     table.date_envoi_cuisine = meta.date_envoi_cuisine;
+    table.date_creation = meta.date_creation;
   }
 
   return table;
@@ -933,7 +606,7 @@ const mapTableRowWithMeta = async (row: SupabaseTableRow): Promise<Table> => {
 
   const orderResponse = await supabase
     .from('orders')
-    .select('id, estado_cocina, date_envoi_cuisine')
+    .select('id, estado_cocina, date_envoi_cuisine, date_creation')
     .eq('id', row.commande_id)
     .maybeSingle();
   const orderMetaRow = unwrapMaybe<SupabaseOrderMetaRow>(
@@ -947,6 +620,7 @@ const mapTableRowWithMeta = async (row: SupabaseTableRow): Promise<Table> => {
           {
             estado_cocina: orderMetaRow.estado_cocina,
             date_envoi_cuisine: toTimestamp(orderMetaRow.date_envoi_cuisine),
+            date_creation: toTimestamp(orderMetaRow.date_creation),
           },
         ],
       ])
@@ -1017,6 +691,8 @@ const selectOrdersQuery = (options?: SelectOrdersQueryOptions) => {
     .select(
       `
         id,
+        numero,
+        domicilio,
         type,
         table_id,
         table_nom,
@@ -1046,6 +722,7 @@ const selectOrdersQuery = (options?: SelectOrdersQueryOptions) => {
           excluded_ingredients,
           commentaire${selectedExtrasColumn},
           estado,
+          preparacion,
           date_envoi
         ),
         subtotal,
@@ -1273,6 +950,39 @@ const runOrdersQueryWithFallback = async <T>(
   return response;
 };
 
+const TAMANO_PAGINA = 1000;
+
+/**
+ * Supabase corta cada respuesta (1000 filas, o menos si así está configurado): se lee por páginas hasta recibir
+ * una vacía. La consulta debe traer `id` y ordenarse de forma estable; si entra una fila entre dos páginas,
+ * la repetida cuenta una sola vez.
+ */
+const leerTodo = async <T extends { id: string }>(
+  pagina: (desde: number, hasta: number) => PromiseLike<SupabaseResponse<T[]>>,
+): Promise<SupabaseResponse<T[]>> => {
+  const filas = new Map<string, T>();
+  let desde = 0;
+  for (;;) {
+    const respuesta = await pagina(desde, desde + TAMANO_PAGINA - 1);
+    if (respuesta.error) {
+      return respuesta;
+    }
+    if (!respuesta.data?.length) {
+      return { ...respuesta, data: Array.from(filas.values()) };
+    }
+    respuesta.data.forEach(fila => filas.set(fila.id, fila));
+    desde += respuesta.data.length;
+  }
+};
+
+/** Todos los pedidos que cumplen el filtro, del más reciente al más antiguo. */
+const leerPedidos = (filtrar: (query: ReturnType<typeof selectOrdersQuery>) => ReturnType<typeof selectOrdersQuery>) =>
+  leerTodo<SupabaseOrderRow>((desde, hasta) =>
+    runOrdersQueryWithFallback<SupabaseOrderRow[]>(
+      query => filtrar(query).order('id').range(desde, hasta) as unknown as Promise<SupabaseResponse<SupabaseOrderRow[]>>,
+    ),
+  );
+
 const resolveOrderType = (type?: string): Order['type'] => {
   if (type === 'sur_place' || type === 'a_emporter' || type === 'pedir_en_linea') {
     return type;
@@ -1282,7 +992,7 @@ const resolveOrderType = (type?: string): Order['type'] => {
 };
 
 const resolveOrderStatut = (statut?: string): Order['statut'] => {
-  if (statut === 'en_cours' || statut === 'finalisee' || statut === 'pendiente_validacion') {
+  if (statut === 'en_cours' || statut === 'finalisee' || statut === 'pendiente_validacion' || statut === 'rechazado') {
     return statut;
   }
 
@@ -1342,12 +1052,39 @@ const resolvePaymentMethod = (method?: string | null): Order['payment_method'] |
   return null;
 };
 
-const fetchOrderById = async (orderId: string): Promise<Order | null> => {
+type SavedOrder = {
+  /** Fila tal como está guardada: sirve para saber si las cuentas guardadas siguen justas. */
+  row: SupabaseOrderRow;
+  order: Order;
+};
+
+const fetchSavedOrder = async (orderId: string): Promise<SavedOrder | null> => {
   const response = await runOrdersQueryWithFallback<SupabaseOrderRow | null>(query =>
     query.eq('id', orderId).maybeSingle(),
   );
   const row = unwrapMaybe<SupabaseOrderRow>(response as SupabaseResponse<SupabaseOrderRow | null>);
-  return row ? mapOrderRow(row) : null;
+  return row ? { row, order: mapOrderRow(row) } : null;
+};
+
+const fetchOrderById = async (orderId: string): Promise<Order | null> => (await fetchSavedOrder(orderId))?.order ?? null;
+
+const MAX_REMEMBERED_ORDERS = 50;
+/** Últimos platos que esta tableta leyó de cada pedido: solo se escribe lo que cambió desde ahí. */
+const lastReadItems = new Map<string, OrderItem[]>();
+
+const rememberItems = (orderId: string, items: OrderItem[]): void => {
+  lastReadItems.delete(orderId);
+  lastReadItems.set(orderId, items.map(item => ({ ...item })));
+  if (lastReadItems.size > MAX_REMEMBERED_ORDERS) {
+    lastReadItems.delete(lastReadItems.keys().next().value as string);
+  }
+};
+
+const rememberOrder = <T extends Order | null>(order: T): T => {
+  if (order) {
+    rememberItems(order.id, order.items);
+  }
+  return order;
 };
 
 const fetchIngredients = async (): Promise<Ingredient[]> => {
@@ -1416,11 +1153,11 @@ const fetchTablesWithMeta = async (): Promise<Table[]> => {
     .map(row => row.commande_id)
     .filter((value): value is string => Boolean(value));
 
-  let orderMeta = new Map<string, { estado_cocina?: Order['estado_cocina']; date_envoi_cuisine?: number }>();
+  let orderMeta = new Map<string, { estado_cocina?: Order['estado_cocina']; date_envoi_cuisine?: number; date_creation?: number }>();
   if (activeOrderIds.length > 0) {
     const ordersResponse = await supabase
       .from('orders')
-      .select('id, estado_cocina, date_envoi_cuisine')
+      .select('id, estado_cocina, date_envoi_cuisine, date_creation')
       .in('id', activeOrderIds);
     const orderRows = unwrap<SupabaseOrderMetaRow[]>(ordersResponse as SupabaseResponse<SupabaseOrderMetaRow[]>);
     orderMeta = new Map(
@@ -1429,6 +1166,7 @@ const fetchTablesWithMeta = async (): Promise<Table[]> => {
         {
           estado_cocina: order.estado_cocina,
           date_envoi_cuisine: toTimestamp(order.date_envoi_cuisine),
+          date_creation: toTimestamp(order.date_creation),
         },
       ]),
     );
@@ -1462,14 +1200,24 @@ const resolveDashboardPeriodBounds = (period: DashboardPeriod) => {
   return { config, start, end };
 };
 
-const createSalesEntriesForOrder = async (order: Order): Promise<number> => {
+type RecordedSale = { id: string; profit: number | string | null; payment_method: Order['payment_method'] | null };
+
+const fetchRecordedSales = async (orderId: string): Promise<RecordedSale[]> => {
+  const response = await supabase.from('sales').select('id, profit, payment_method').eq('order_id', orderId);
+  return unwrapOr<RecordedSale[]>(response, 'No se pudieron consultar las ventas del pedido') ?? [];
+};
+
+const sumProfit = (sales: Array<{ profit: number | string | null }>): number =>
+  sales.reduce((sum, sale) => sum + (toNumber(sale.profit) ?? 0), 0);
+
+/** Registra las ventas de un pedido una sola vez y devuelve su ganancia. */
+const recordSalesOnce = async (order: Order): Promise<number> => {
   if (!order.items.length) {
-    await supabase.from('sales').delete().eq('order_id', order.id);
-    await supabase.from('orders').update({ profit: 0 }).eq('id', order.id);
     return 0;
   }
 
-  const productIds = Array.from(new Set(order.items.map(item => item.produitRef)));
+  // Un plato borrado del menú ya no tiene producto: su venta se anota igual, sin él.
+  const productIds = Array.from(new Set(order.items.map(item => item.produitRef).filter(isUuid)));
   const productsPromise =
     productIds.length > 0
       ? runProductsQueryWithFallback((query, _includeBestSellerColumns, _includeExtrasColumn) =>
@@ -1478,7 +1226,7 @@ const createSalesEntriesForOrder = async (order: Order): Promise<number> => {
       : runProductsQueryWithFallback((query, _includeBestSellerColumns, _includeExtrasColumn) => query.limit(0));
   const [categories, ingredients, productsResponse] = await Promise.all([
     fetchCategories(),
-    fetchIngredients(),
+    fetchIngredientsOrWarn('recordSalesOnce'),
     productsPromise,
   ]);
 
@@ -1500,21 +1248,21 @@ const createSalesEntriesForOrder = async (order: Order): Promise<number> => {
   const saleDateIso = toIsoString(order.date_servido) ?? new Date().toISOString();
   const snapshot = computeOrderFinancialSnapshot(order);
   const salesEntries = order.items
-    .map((item, index) => ({ item, index }))
-    .filter(({ item }) => isUuid(item.produitRef)) // Filtrer uniquement les produits avec des UUIDs valides
-    .map(({ item, index }) => {
+    .map((item, index) => {
       const product = productMap.get(item.produitRef);
       const cost = product ? calculateCost(product.recipe, ingredientMap) : 0;
-      const categoryId = product?.categoria_id ?? 'unknown';
-      const categoryName = product ? categoryMap.get(categoryId) ?? 'Sans catégorie' : 'Sans catégorie';
+      const categoryId = isUuid(product?.categoria_id) ? product.categoria_id : null;
+      const categoryName = (categoryId && categoryMap.get(categoryId)) || 'Sin categoría';
       const netTotal = snapshot.netPerItem[index] ?? item.prix_unitaire * item.quantite;
       const unitRevenue = item.quantite > 0 ? netTotal / item.quantite : 0;
       const totalCost = cost * item.quantite;
       const profit = netTotal - totalCost;
 
       return {
+        // Mismo identificador que el plato: la base rechaza una segunda venta del mismo plato.
+        id: item.id,
         order_id: order.id,
-        product_id: item.produitRef,
+        product_id: product ? item.produitRef : null,
         product_name: item.nom_produit,
         category_id: categoryId,
         category_name: categoryName,
@@ -1529,13 +1277,607 @@ const createSalesEntriesForOrder = async (order: Order): Promise<number> => {
       };
     });
 
-  const totalProfit = salesEntries.reduce((sum, entry) => sum + entry.profit, 0);
+  if (salesEntries.length === 0) {
+    return 0;
+  }
 
-  await supabase.from('sales').delete().eq('order_id', order.id);
-  await supabase.from('sales').insert(salesEntries);
-  await supabase.from('orders').update({ profit: totalProfit }).eq('id', order.id);
+  let { error } = await supabase.from('sales').insert(salesEntries);
+  if (error && SALES_ID_NOT_WRITABLE_CODES.has(error.code)) {
+    ({ error } = await supabase.from('sales').insert(salesEntries.map(({ id: _id, ...entry }) => entry)));
+  }
 
-  return totalProfit;
+  if (error) {
+    // Otra tableta pudo registrarlas al mismo tiempo, o la respuesta anterior se perdió.
+    const recorded = await fetchRecordedSales(order.id);
+    if (recorded.length === 0) {
+      throw new Error(`No se pudieron registrar las ventas: ${error.message}`);
+    }
+    return sumProfit(recorded);
+  }
+
+  return sumProfit(salesEntries);
+};
+
+const ORDER_CHARGED_MESSAGE = 'Este pedido ya fue cobrado y no se puede modificar.';
+
+const isOrderCharged = (order: Order): boolean =>
+  order.statut === 'finalisee' || (order.type === 'sur_place' && order.payment_status === 'paid');
+
+const sameAmount = (a: number | undefined, b: number | undefined): boolean => Math.abs((a ?? 0) - (b ?? 0)) < 0.01;
+
+type OrderAmounts = Pick<Partial<Order>, 'subtotal' | 'total_discount' | 'total'>;
+
+/**
+ * Deja guardadas las cuentas que corresponden a los platos guardados y devuelve el pedido.
+ * Vuelve a leer después de escribir: si otra tableta agregó o quitó un plato entretanto, corrige.
+ */
+const settleOrder = async (
+  orderId: string,
+  options: { payload?: OrderRowUpdate; amounts?: OrderAmounts; previousItems?: OrderItem[]; context?: string } = {},
+): Promise<SavedOrder | null> => {
+  const context = options.context ?? 'No se pudo guardar el pedido';
+  let { payload = {}, amounts = {}, previousItems } = options;
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const saved = await fetchSavedOrder(orderId);
+    if (!saved || isOrderCharged(saved.order)) {
+      return saved;
+    }
+
+    const { row, order } = saved;
+    const totals = resolveOrderTotals({
+      type: order.type,
+      items: order.items,
+      previousItems,
+      subtotal: amounts.subtotal ?? (amounts.total !== undefined ? undefined : toNumber(row.subtotal)),
+      total_discount: amounts.total_discount ?? toNumber(row.total_discount),
+      total: amounts.total ?? toNumber(row.total),
+    });
+    const upToDate =
+      sameAmount(toNumber(row.subtotal), totals.subtotal) &&
+      sameAmount(toNumber(row.total_discount), totals.total_discount) &&
+      sameAmount(toNumber(row.total), totals.total);
+    if (upToDate && Object.keys(payload).length === 0) {
+      return saved;
+    }
+
+    const response = await supabase
+      .from('orders')
+      .update({ ...payload, ...totals })
+      .eq('id', orderId)
+      .neq('statut', 'finalisee')
+      .select('id');
+    const rows = unwrapOr<Array<{ id: string }>>(response, context) ?? [];
+    if (rows.length > 0) {
+      payload = {};
+      amounts = {};
+      previousItems = order.items;
+    } else if (attempt > 0) {
+      const latest = await fetchSavedOrder(orderId);
+      if (!latest || isOrderCharged(latest.order)) {
+        return latest;
+      }
+      throw new Error(`${context}: la base no guardó el cambio.`);
+    }
+  }
+
+  return fetchSavedOrder(orderId);
+};
+
+/** La cocina ya preparó el plato: el ingrediente está consumido y no se devuelve. */
+const isItemPrepared = (item: OrderItem, order: Order): boolean =>
+  item.estado === 'listo' ||
+  item.preparacion === 'hecho' ||
+  (item.estado === 'enviado' &&
+    item.date_envoi !== undefined &&
+    order.date_listo_cuisine !== undefined &&
+    item.date_envoi <= order.date_listo_cuisine);
+
+const toOrderItemRow = (item: OrderItem): Record<string, unknown> => ({
+  produit_id: item.produitRef,
+  nom_produit: item.nom_produit,
+  prix_unitaire: item.prix_unitaire,
+  quantite: item.quantite,
+  excluded_ingredients: item.excluded_ingredients ?? [],
+  commentaire: item.commentaire ?? null,
+});
+
+const toItemStateRow = (item: OrderItem): Record<string, unknown> => ({
+  estado: item.estado ?? 'en_attente',
+  date_envoi: item.date_envoi ? new Date(item.date_envoi).toISOString() : null,
+});
+
+const insertOrderItems = (orderId: string, items: OrderItem[]) =>
+  runOrderItemsMutationWithSelectedExtrasFallback(
+    includeSelectedExtras =>
+      supabase.from('order_items').insert(
+        items.map(item =>
+          applyOrderItemSelectedExtras<Record<string, unknown>>(
+            { id: item.id, order_id: orderId, ...toOrderItemRow(item), ...toItemStateRow(item) },
+            item.selected_extras,
+            includeSelectedExtras,
+          ),
+        ),
+      ) as unknown as Promise<SupabaseResponse<unknown>>,
+  );
+
+/** Escribe un cambio solo si el plato sigue como se leyó. Devuelve cuántos platos cambió (0: otra tableta se adelantó). */
+const writeItemChange = async (
+  change: OrderItemChange,
+): Promise<{ count: number; error: { message: string } | null }> => {
+  const { item, antes } = change;
+  const before = antes as OrderItem;
+  if (change.tipo === 'quitar') {
+    const { data, error } = await supabase
+      .from('order_items')
+      .delete()
+      .eq('id', item.id)
+      .eq('quantite', before.quantite)
+      .eq('estado', before.estado)
+      .select('id');
+    return { count: (data ?? []).length, error };
+  }
+
+  const response = await runOrderItemsMutationWithSelectedExtrasFallback(
+    includeSelectedExtras =>
+      supabase
+        .from('order_items')
+        .update(
+          applyOrderItemSelectedExtras<Record<string, unknown>>(
+            // El estado solo se escribe si cambia: la cocina puede marcar "listo" en este instante.
+            { ...toOrderItemRow(item), ...(before.estado !== item.estado ? toItemStateRow(item) : {}) },
+            item.selected_extras,
+            includeSelectedExtras,
+          ),
+        )
+        .eq('id', item.id)
+        .eq('quantite', before.quantite)
+        .eq('estado', before.estado)
+        .select('id') as unknown as Promise<SupabaseResponse<Array<{ id: string }>>>,
+  );
+  return { count: (response.data ?? []).length, error: response.error };
+};
+
+type AppliedChange = { change: OrderItemChange; movements: string[] };
+
+/** La base no dejó quitar el plato: la cocina ya lo había empezado y esta sesión no es del administrador. */
+const isStartedItemError = (error: { message: string } | null): boolean => Boolean(error?.message.includes(PLATO_EMPEZADO));
+
+/**
+ * Escribe los cambios de una tableta. Antes de cada escritura queda anotado lo que mueve de las existencias.
+ * `refused`: retiros de platos que la cocina ya empezó. No es un fallo: el plato se queda y lo demás se guarda.
+ */
+const writeItemChanges = async (
+  order: Order,
+  changes: OrderItemChange[],
+): Promise<{ applied: AppliedChange[]; refused: AppliedChange[]; error: { message: string } | null }> => {
+  const entries = changes.map<AppliedChange>(change => {
+    const from = change.antes?.quantite ?? 0;
+    const to = change.tipo === 'quitar' ? 0 : change.item.quantite;
+    return {
+      change,
+      movements:
+        from === to
+          ? []
+          : anotarMovimientos([
+              {
+                tipo: to > from ? 'tomar' : 'devolver',
+                pedidoId: order.id,
+                plato: change.item,
+                origenId: change.origen,
+                de: from,
+                a: to,
+                conExistencias: to > from || !isItemPrepared(change.antes as OrderItem, order),
+              },
+            ]),
+    };
+  });
+
+  const added = entries.filter(entry => entry.change.tipo === 'agregar');
+  const others = entries.filter(entry => entry.change.tipo !== 'agregar');
+  const failed: AppliedChange[] = [];
+  const applied: AppliedChange[] = [];
+  const refused: AppliedChange[] = [];
+  let error: { message: string } | null = null;
+
+  if (added.length > 0) {
+    const response = await insertOrderItems(order.id, added.map(entry => entry.change.item));
+    error = response.error;
+    (response.error ? failed : applied).push(...added);
+  }
+
+  const results = await Promise.all(others.map(entry => writeItemChange(entry.change)));
+  results.forEach((result, index) => {
+    if (isStartedItemError(result.error)) {
+      descartarMovimientos(others[index].movements);
+      refused.push(others[index]);
+    } else if (result.error) {
+      error = error ?? result.error;
+      failed.push(others[index]);
+    } else if (result.count > 0) {
+      applied.push(others[index]);
+    } else {
+      descartarMovimientos(others[index].movements);
+    }
+  });
+
+  if (failed.length === 0) {
+    return { applied, refused, error: null };
+  }
+
+  // Una respuesta perdida no dice si el cambio se guardó: se lee de nuevo antes de decidir.
+  let saved: SavedOrder | null = null;
+  try {
+    saved = await fetchSavedOrder(order.id);
+  } catch {
+    failed.forEach(entry => dejarEnDuda(entry.movements));
+    return { applied, refused, error };
+  }
+
+  const savedItems = new Map((saved?.order.items ?? []).map(item => [item.id, item]));
+  const missing = failed.filter(({ change }) => {
+    const current = savedItems.get(change.item.id);
+    return change.tipo === 'quitar'
+      ? current !== undefined
+      : !current || current.quantite !== change.item.quantite || current.commentaire !== (change.item.commentaire ?? '');
+  });
+  missing.forEach(entry => descartarMovimientos(entry.movements));
+  applied.push(...failed.filter(entry => !missing.includes(entry)));
+  return { applied, refused, error: missing.length > 0 ? error : null };
+};
+
+/** Deshace los platos guardados cuando el pedido se cobró en el mismo instante sin contarlos. */
+const revertItemChanges = async (orderId: string, applied: AppliedChange[]): Promise<void> => {
+  for (const { change, movements } of [...applied].reverse()) {
+    const before = change.antes;
+    const { error } =
+      change.tipo === 'agregar'
+        ? await supabase.from('order_items').delete().eq('id', change.item.id)
+        : change.tipo === 'quitar'
+          ? await insertOrderItems(orderId, [before as OrderItem])
+          : await supabase
+              .from('order_items')
+              .update(toOrderItemRow(before as OrderItem))
+              .eq('id', change.item.id);
+    if (error) {
+      console.error('No se pudo deshacer un plato de un pedido ya cobrado', error);
+    }
+    descartarMovimientos(movements);
+  }
+};
+
+const temporaryItemIds = new Map<string, string>();
+
+/** Un plato nuevo recibe un identificador fijo: si se repite el guardado, la base no lo duplica. */
+const resolveItemId = (orderId: string, id: string): string => {
+  const withoutPrefix = id.replace(/^tmp-/, '');
+  if (isUuid(withoutPrefix)) {
+    return withoutPrefix;
+  }
+  const key = `${orderId}|${id}`;
+  const known = temporaryItemIds.get(key) ?? nuevoUuid();
+  temporaryItemIds.set(key, known);
+  if (temporaryItemIds.size > 500) {
+    temporaryItemIds.delete(temporaryItemIds.keys().next().value as string);
+  }
+  return known;
+};
+
+const applyResolvedMovements = (
+  base: OrderItem[],
+  resolved: Array<{ origenId: string; de: number; a: number }>,
+): OrderItem[] =>
+  resolved.reduce(
+    (items, { origenId, de, a }) =>
+      items
+        .map(item => (item.id === origenId ? { ...item, quantite: item.quantite + a - de } : item))
+        .filter(item => item.quantite > 0),
+    base,
+  );
+
+/** Guarda en un pedido solo lo que esta tableta cambió desde `baseItems`. */
+const saveOrderItems = async (
+  orderId: string,
+  input: {
+    items: OrderItem[];
+    baseItems?: OrderItem[];
+    removedItemIds: string[];
+    payload: OrderRowUpdate;
+    amounts: OrderAmounts;
+  },
+): Promise<{ order: Order; keptItemIds: string[] }> => {
+  const initial = await fetchSavedOrder(orderId);
+  if (!initial) {
+    throw new Error('No se encontró el pedido.');
+  }
+  const resolved = resolverMovimientos(movement => movement.pedidoId === orderId, initial.order.items);
+  if (isOrderCharged(initial.order)) {
+    void procesarExistencias();
+    throw new Error(ORDER_CHARGED_MESSAGE);
+  }
+
+  const local = input.items.map(item => ({ ...item, id: resolveItemId(orderId, item.id) }));
+  let base = applyResolvedMovements(
+    (input.baseItems ?? lastReadItems.get(orderId) ?? initial.order.items).map(item => ({
+      ...item,
+      id: resolveItemId(orderId, item.id),
+    })),
+    resolved,
+  );
+  const removedIds = new Set(input.removedItemIds);
+  const unknownRemovals = initial.order.items.filter(
+    item => removedIds.has(item.id) && !base.some(known => known.id === item.id) && !local.some(shown => shown.id === item.id),
+  );
+  base = [...base, ...unknownRemovals.filter(item => item.estado === 'en_attente')];
+
+  const applied: AppliedChange[] = [];
+  const keptItemIds = new Set<string>();
+  let itemOrder: string[] = local.map(item => item.id);
+  let writeError: { message: string } | null = null;
+  let current: SavedOrder | null = initial;
+
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      if (!current || isOrderCharged(current.order)) {
+        break;
+      }
+      const plan = planOrderItemChanges(base, local, current.order.items, nuevoUuid);
+      itemOrder = plan.resultado.map(item => item.id);
+      plan.ignorados.forEach(id => {
+        keptItemIds.add(id);
+        base = absorbChange(base, local, id);
+      });
+      if (plan.cambios.length === 0) {
+        break;
+      }
+      if (attempt >= 6) {
+        writeError = { message: 'otra tableta está cambiando los mismos platos. Inténtalo de nuevo.' };
+        break;
+      }
+
+      const result = await writeItemChanges(current.order, plan.cambios);
+      applied.push(...result.applied);
+      result.applied.forEach(({ change }) => {
+        base = absorbChange(base, local, change.origen, change);
+      });
+      result.refused.forEach(({ change }) => {
+        keptItemIds.add(change.origen);
+        base = absorbChange(base, local, change.origen);
+      });
+      if (result.error) {
+        writeError = result.error;
+        break;
+      }
+      if (result.applied.length === plan.cambios.length) {
+        break;
+      }
+      current = await fetchSavedOrder(orderId);
+    }
+  } catch (error) {
+    writeError = error as Error;
+  }
+
+  const movements = applied.flatMap(entry => entry.movements);
+  let final: SavedOrder | null = null;
+  let settled = false;
+  try {
+    final = await settleOrder(orderId, {
+      payload: writeError ? {} : input.payload,
+      amounts: writeError ? {} : input.amounts,
+      previousItems: initial.order.items,
+    });
+    settled = true;
+  } catch (error) {
+    writeError = writeError ?? (error as Error);
+  }
+
+  if (settled && !final) {
+    descartarMovimientos(movements);
+    throw new Error('No se encontró el pedido.');
+  }
+
+  if (final && isOrderCharged(final.order)) {
+    const counted =
+      applied.length > 0 &&
+      !writeError &&
+      final.order.type === 'sur_place' &&
+      sameAmount(toNumber(final.row.subtotal), sumOrderItems(final.order.items));
+    if (!counted) {
+      await revertItemChanges(orderId, applied);
+      void procesarExistencias();
+      throw new Error(ORDER_CHARGED_MESSAGE);
+    }
+  }
+
+  // Los platos ya guardados mueven existencias aunque falle un paso posterior: al repetir, dejan de ser nuevos.
+  confirmarMovimientos(movements);
+  await procesarExistencias();
+
+  if (writeError || !final) {
+    rememberItems(orderId, base);
+    throw Object.assign(new Error(`No se pudo guardar el pedido: ${writeError?.message ?? 'sin respuesta'}`), {
+      baseItems: base,
+      keptItemIds: Array.from(keptItemIds),
+    });
+  }
+
+  const position = new Map(itemOrder.map((id, index) => [id, index]));
+  const items = [...final.order.items].sort(
+    (a, b) => (position.get(a.id) ?? itemOrder.length) - (position.get(b.id) ?? itemOrder.length),
+  );
+  return { order: rememberOrder({ ...final.order, items }), keptItemIds: Array.from(keptItemIds) };
+};
+
+type OrderPayment = {
+  method?: Order['payment_method'];
+  /** true: el dinero ya se recibió. false: sigue pendiente. */
+  received?: boolean;
+};
+
+type OrderRowUpdate = Record<string, unknown>;
+
+/** Actualiza un pedido y falla si la base devuelve un error o no modifica ninguna fila. */
+const updateOrderRow = async (orderId: string, payload: OrderRowUpdate, context: string): Promise<void> => {
+  const response = await supabase.from('orders').update(payload).eq('id', orderId).select('id');
+  const rows = unwrapOr<Array<{ id: string }>>(response, context) ?? [];
+  if (rows.length === 0) {
+    throw new Error(`${context}: la base no guardó el cambio.`);
+  }
+};
+
+const orderTotalsPayload = (order: Order): OrderTotals => ({
+  subtotal: order.subtotal ?? 0,
+  total_discount: order.total_discount ?? 0,
+  total: order.total,
+});
+
+/** Cambia el color de la mesa solo si sigue ocupada por este pedido. No bloquea el servicio si falla. */
+const updateTableStatusForOrder = async (order: Order, statut: Table['statut']): Promise<void> => {
+  if (!order.table_id) {
+    return;
+  }
+
+  const { error } = await supabase
+    .from('restaurant_tables')
+    .update({ statut })
+    .eq('id', order.table_id)
+    .eq('commande_id', order.id);
+  if (error) {
+    console.warn('No se pudo actualizar el estado de la mesa', error);
+  }
+};
+
+const releaseTableForOrder = async (order: Order): Promise<void> => {
+  if (!order.table_id) {
+    return;
+  }
+
+  const context = 'No se pudo liberar la mesa';
+  const response = await supabase
+    .from('restaurant_tables')
+    .update({ statut: 'libre', commande_id: null, couverts: null })
+    .eq('id', order.table_id)
+    .eq('commande_id', order.id)
+    .select('id');
+  const released = unwrapOr<Array<{ id: string }>>(response, context) ?? [];
+  if (released.length > 0) {
+    return;
+  }
+
+  const check = await supabase.from('restaurant_tables').select('commande_id').eq('id', order.table_id).maybeSingle();
+  const table = unwrapOr<{ commande_id: string | null } | null>(check, context);
+  if (table?.commande_id === order.id) {
+    throw new Error(`${context}: la base no guardó el cambio.`);
+  }
+};
+
+const discardIncompleteOrder = async (orderId: string): Promise<void> => {
+  const { error } = await supabase.from('orders').delete().eq('id', orderId);
+  if (error) {
+    console.error('No se pudo descartar el pedido incompleto', error);
+  }
+};
+
+const orderChangedError = (total: number): Error =>
+  new Error(`El pedido cambió: ahora son ${formatCurrencyCOP(total)}. Revisa y cobra de nuevo.`);
+
+/** Guarda el pago solo si las cuentas siguen como se leyeron: un plato agregado en ese instante no queda sin cobrar. */
+const saveOrderPayment = async (orderId: string, payload: OrderRowUpdate, readSubtotal?: number): Promise<void> => {
+  const context = 'No se pudo guardar el pago';
+  if (readSubtotal === undefined) {
+    await updateOrderRow(orderId, payload, context);
+    return;
+  }
+
+  const response = await supabase.from('orders').update(payload).eq('id', orderId).eq('subtotal', readSubtotal).select('id');
+  const rows = unwrapOr<Array<{ id: string }>>(response, context) ?? [];
+  if (rows.length > 0) {
+    return;
+  }
+
+  const latest = await fetchSavedOrder(orderId);
+  if (latest && !sameAmount(toNumber(latest.row.subtotal), readSubtotal)) {
+    throw orderChangedError(latest.order.total);
+  }
+  throw new Error(`${context}: la base no guardó el cambio.`);
+};
+
+const closingOrders = new Map<string, Promise<Order>>();
+
+/**
+ * Cierre de un pedido (sala o para llevar). Orden: pago, ventas, pedido finalizado, mesa libre.
+ * Cualquier fallo detiene el cierre con la mesa todavía ocupada, y se puede repetir sin duplicar ventas.
+ */
+const closeOrder = (
+  orderId: string,
+  payment: OrderPayment & { receiptUrl?: string | null; expectedTotal?: number },
+  finalUpdate: OrderRowUpdate = {},
+): Promise<Order> => {
+  const running = closingOrders.get(orderId);
+  if (running) {
+    return running;
+  }
+
+  const run = async (): Promise<Order> => {
+    const saved = await fetchSavedOrder(orderId);
+    if (!saved) {
+      throw new Error('No se encontró el pedido.');
+    }
+    const { order, row } = saved;
+
+    const recordedSales = await fetchRecordedSales(orderId);
+    const alreadyClosed = order.statut === 'finalisee';
+    let profit = sumProfit(recordedSales);
+
+    if (recordedSales.length === 0 && !alreadyClosed) {
+      if (payment.expectedTotal !== undefined && Math.abs(order.total - payment.expectedTotal) >= 0.5) {
+        throw orderChangedError(order.total);
+      }
+
+      const paymentUpdate: OrderRowUpdate = { ...orderTotalsPayload(order) };
+      if (payment.method) {
+        paymentUpdate.payment_method = payment.method;
+        order.payment_method = payment.method;
+      }
+      if (payment.received !== undefined) {
+        paymentUpdate.payment_status = payment.received ? 'paid' : 'unpaid';
+      }
+      if (payment.receiptUrl !== undefined) {
+        paymentUpdate.payment_receipt_url = payment.receiptUrl;
+      }
+      await saveOrderPayment(orderId, paymentUpdate, toNumber(row.subtotal));
+
+      order.date_servido = Date.now();
+      profit = await recordSalesOnce(order);
+    }
+
+    if (!alreadyClosed) {
+      await updateOrderRow(
+        orderId,
+        {
+          ...finalUpdate,
+          statut: 'finalisee',
+          date_servido: new Date(order.date_servido ?? Date.now()).toISOString(),
+          profit,
+          ...orderTotalsPayload(order),
+        },
+        'No se pudo cerrar el pedido',
+      );
+    }
+
+    await releaseTableForOrder(order);
+
+    publishOrderChange();
+    const closedOrder = await fetchOrderById(orderId);
+    if (!closedOrder) {
+      throw new Error('No se encontró el pedido después del cobro.');
+    }
+    return closedOrder;
+  };
+
+  const promise = run().finally(() => closingOrders.delete(orderId));
+  closingOrders.set(orderId, promise);
+  return promise;
 };
 
 const notificationsService = {
@@ -1576,8 +1918,14 @@ const publishOrderChange = (options?: PublishOrderChangeOptions) => {
   notificationsService.publish('orders_updated');
 };
 
+export const SITE_CONTENT_CONFLICT_MESSAGE =
+  'Otra persona guardó cambios en el sitio mientras editabas. Los tuyos no se guardaron: recarga para ver los suyos y vuelve a hacer los tuyos.';
+
 export const api = {
   notifications: notificationsService,
+
+  /** Termina los movimientos de existencias que quedaron a medias (corte de red, página recargada). */
+  resumePendingStock: (): Promise<void> => reanudarExistencias(),
 
   getSiteContent: async (): Promise<SiteContent | null> => {
     const response = await supabase
@@ -1594,8 +1942,28 @@ export const api = {
     return mapSiteContentRow(row);
   },
 
-  updateSiteContent: async (content: SiteContent): Promise<SiteContent> => {
+  /** Fecha de guardado de un contenido devuelto por getSiteContent o updateSiteContent. */
+  getSiteContentVersion: (content: SiteContent | null | undefined): string | undefined =>
+    content ? siteContentVersions.get(content) : undefined,
+
+  /** Con `expectedVersion`, solo guarda si nadie más guardó desde esa versión. */
+  updateSiteContent: async (content: SiteContent, options?: { expectedVersion?: string }): Promise<SiteContent> => {
     const sanitized = sanitizeSiteContentInput(content);
+
+    if (options?.expectedVersion) {
+      const conditional = await supabase
+        .from(SITE_CONTENT_TABLE)
+        .update({ content: sanitized, updated_at: new Date().toISOString() })
+        .eq('id', SITE_CONTENT_SINGLETON_ID)
+        .eq('updated_at', options.expectedVersion)
+        .select('id, content, updated_at');
+      const [updatedRow] = unwrap<SupabaseSiteContentRow[]>(conditional as SupabaseResponse<SupabaseSiteContentRow[]>) ?? [];
+      const updatedContent = mapSiteContentRow(updatedRow ?? null);
+      if (!updatedContent) {
+        throw new Error(SITE_CONTENT_CONFLICT_MESSAGE);
+      }
+      return updatedContent;
+    }
 
     const response = await supabase
       .from(SITE_CONTENT_TABLE)
@@ -1613,88 +1981,10 @@ export const api = {
     const mapped = mapSiteContentRow(row);
 
     if (!mapped) {
-      throw new Error('Contenu du site introuvable après la mise à jour.');
+      throw new Error('No se encontró el contenido del sitio después de actualizarlo.');
     }
 
     return mapped;
-  },
-
-  getRoles: async (): Promise<Role[]> => {
-    const response = await supabase.from('roles').select('id, name, pin, permissions').order('name');
-
-    const rows = unwrap<SupabaseRoleRow[]>(response as SupabaseResponse<SupabaseRoleRow[]>);
-    return rows.map(row => mapRoleRow(row, true));
-  },
-
-  getRoleById: async (roleId: string): Promise<Role | null> => {
-    const response = await supabase
-      .from('roles')
-      .select('id, name, permissions')
-      .eq('id', roleId)
-      .maybeSingle();
-    const row = unwrapMaybe<SupabaseRoleRow>(response as SupabaseResponse<SupabaseRoleRow | null>);
-    return row ? mapRoleRow(row, false) : null;
-  },
-
-  createRole: async (payload: Omit<Role, 'id'>): Promise<Role> => {
-    const response = await supabase
-      .from('roles')
-      .insert({
-        name: payload.name,
-        pin: payload.pin,
-        permissions: mergeHomePageIntoPermissions(payload.permissions, payload.homePage),
-
-      })
-      .select('id, name, pin, permissions')
-      .single();
-    const row = unwrap<SupabaseRoleRow>(response as SupabaseResponse<SupabaseRoleRow>);
-    notificationsService.publish('notifications_updated');
-    return mapRoleRow(row, true);
-  },
-
-  updateRole: async (roleId: string, updates: Partial<Omit<Role, 'id'>>): Promise<Role> => {
-    const response = await supabase
-      .from('roles')
-      .update({
-        name: updates.name,
-        pin: updates.pin,
-        permissions: mergeHomePageIntoPermissions(updates.permissions, updates.homePage),
-
-      })
-      .eq('id', roleId)
-      .select('id, name, pin, permissions')
-      .single();
-    const row = unwrap<SupabaseRoleRow>(response as SupabaseResponse<SupabaseRoleRow>);
-    notificationsService.publish('notifications_updated');
-    return mapRoleRow(row, true);
-  },
-
-  deleteRole: async (roleId: string): Promise<void> => {
-    const response = await supabase.from('roles').delete().eq('id', roleId);
-    unwrap(response as SupabaseResponse<unknown>);
-    notificationsService.publish('notifications_updated');
-  },
-
-  loginWithPin: async (pin: string): Promise<Role | null> => {
-    const response = await supabase
-      .from('roles')
-      .select('id, name, permissions')
-      .eq('pin', pin)
-      .maybeSingle();
-    const row = unwrapMaybe<SupabaseRoleRow>(response as SupabaseResponse<SupabaseRoleRow | null>);
-    if (!row) {
-      return null;
-    }
-
-    const role = mapRoleRow(row, false);
-
-    try {
-      await logRoleLogin(role.id, role.name);
-    } catch (error) {
-      console.warn('Failed to enregistrer la connexion du rôle', error);
-    }
-
-    return role;
   },
 
   getDashboardStats: async (period: DashboardPeriod = 'week'): Promise<DashboardStats> => {
@@ -1714,10 +2004,8 @@ export const api = {
         fetchIngredients(),
         fetchCategories(),
         runProductsQueryWithFallback((query, _includeBestSellerColumns, _includeExtrasColumn) => query),
-        runOrdersQueryWithFallback(query =>
-          query.eq('statut', 'finalisee').gte('date_creation', businessDayIso),
-        ),
-        runOrdersQueryWithFallback(query =>
+        leerPedidos(query => query.eq('statut', 'finalisee').gte('date_creation', businessDayIso)),
+        leerPedidos(query =>
           query.eq('statut', 'finalisee').gte('date_creation', previousStartIso).lt('date_creation', endIso),
         ),
       ]);
@@ -1774,7 +2062,7 @@ export const api = {
         const product = productMap.get(item.produitRef);
         const cost = product ? calculateCost(product.recipe, ingredientMap) : 0;
         const categoryId = product?.categoria_id ?? 'unknown';
-        const categoryName = product ? categoryMap.get(categoryId) ?? 'Sans catégorie' : 'Sans catégorie';
+        const categoryName = product ? categoryMap.get(categoryId) ?? 'Sin categoría' : 'Sin categoría';
         const netTotal = snapshot.netPerItem[index] ?? item.prix_unitaire * item.quantite;
         const unitRevenue = item.quantite > 0 ? netTotal / item.quantite : 0;
         const totalCost = cost * item.quantite;
@@ -1823,7 +2111,7 @@ export const api = {
       const snapshot = getSnapshotForOrder(order);
       order.items.forEach((item, index) => {
         const product = productMap.get(item.produitRef);
-        const categoryName = product ? categoryMap.get(product.categoria_id) ?? 'Sans catégorie' : 'Sans catégorie';
+        const categoryName = product ? categoryMap.get(product.categoria_id) ?? 'Sin categoría' : 'Sin categoría';
         const netTotal = snapshot.netPerItem[index] ?? item.prix_unitaire * item.quantite;
         ventesParCategorieMap.set(
           categoryName,
@@ -1831,6 +2119,11 @@ export const api = {
         );
       });
     });
+
+    const domiciliosPeriode = currentPeriodOrders.reduce((sum, order) => sum + resolveDeliveryRevenue(order), 0);
+    if (domiciliosPeriode > 0) {
+      ventesParCategorieMap.set('Domicilios', (ventesParCategorieMap.get('Domicilios') ?? 0) + domiciliosPeriode);
+    }
 
     const ventesParCategorie: SalesDataPoint[] = Array.from(ventesParCategorieMap.entries()).map(([name, value]) => ({
       name,
@@ -1907,6 +2200,7 @@ export const api = {
       periodEnd: endIso,
       ventesPeriode,
       ventesPeriodePrecedente,
+      domiciliosPeriode,
       beneficePeriode,
       beneficePeriodePrecedente,
       clientsPeriode,
@@ -1938,32 +2232,34 @@ export const api = {
     const startIso = resolveIso(period?.start) ?? getBusinessDayStart().toISOString();
     const endIso = resolveIso(period?.end);
 
-    let query = supabase
-      .from('sales')
-      .select('product_id, product_name, total_price')
-      .gte('sale_date', startIso);
+    type FilaVenta = { id: string; product_id: string | null; product_name: string; total_price: number };
+    const response = await leerTodo<FilaVenta>((desde, hasta) => {
+      let query = supabase
+        .from('sales')
+        .select('id, product_id, product_name, total_price')
+        .gte('sale_date', startIso);
 
-    if (endIso) {
-      query = query.lt('sale_date', endIso);
-    }
+      if (endIso) {
+        query = query.lt('sale_date', endIso);
+      }
 
-    const response = await query;
-    const rows = unwrap<{ product_id: string; product_name: string; total_price: number }[]>(
-      response as SupabaseResponse<{ product_id: string; product_name: string; total_price: number }[]>,
-    );
+      return query.order('sale_date').order('id').range(desde, hasta) as unknown as Promise<SupabaseResponse<FilaVenta[]>>;
+    });
+    const rows = unwrap(response);
 
     const totals = new Map<string, { name: string; value: number }>();
     rows.forEach(row => {
-      const current = totals.get(row.product_id) ?? { name: row.product_name, value: 0 };
+      const clave = row.product_id ?? row.product_name; // plato borrado del menú: por su nombre
+      const current = totals.get(clave) ?? { name: row.product_name, value: 0 };
       current.value += row.total_price;
-      totals.set(row.product_id, current);
+      totals.set(clave, current);
     });
 
     const sorted = Array.from(totals.values()).sort((a, b) => b.value - a.value);
     if (sorted.length > 6) {
       const top6 = sorted.slice(0, 6);
       const others = sorted.slice(6).reduce((sum, item) => sum + item.value, 0);
-      return [...top6, { name: 'Autres', value: others }];
+      return [...top6, { name: 'Otros', value: others }];
     }
     return sorted;
   },
@@ -2064,7 +2360,7 @@ export const api = {
           return query.limit(0);
         }
 
-        return query.eq('is_best_seller', true).order('best_seller_rank', { ascending: true, nullsFirst: false }).limit(4);
+        return query.eq('is_best_seller', true).neq('estado', 'archive').order('best_seller_rank', { ascending: true, nullsFirst: false }).limit(4);
       }, { includeRecipes: false }),
       fetchIngredientsOrWarn('getBestSellerProducts'),
     ]);
@@ -2151,13 +2447,18 @@ export const api = {
     const productRow = unwrap<SupabaseProductRow>(response as SupabaseResponse<SupabaseProductRow>);
 
     if (product.recipe.length > 0) {
-      await supabase.from('product_recipes').insert(
+      const recipeResponse = await supabase.from('product_recipes').insert(
         product.recipe.map(item => ({
           product_id: productRow.id,
           ingredient_id: item.ingredient_id,
           qte_utilisee: item.qte_utilisee,
         })),
       );
+      if (recipeResponse.error) {
+        // Sin receta no se descuentan existencias: se quita el producto para poder guardarlo otra vez entero.
+        await supabase.from('products').delete().eq('id', productRow.id);
+        throw new Error(recipeResponse.error.message);
+      }
     }
 
     publishOrderChange();
@@ -2289,6 +2590,10 @@ export const api = {
     if (updates.prix_vente !== undefined) payload.prix_vente = updates.prix_vente;
     if (updates.categoria_id !== undefined) payload.categoria_id = updates.categoria_id;
     if (updates.estado !== undefined) payload.estado = updates.estado;
+    if (updates.is_best_seller !== undefined) {
+      payload.is_best_seller = updates.is_best_seller;
+      payload.best_seller_rank = updates.is_best_seller ? updates.best_seller_rank ?? null : null;
+    }
     if (shouldUpdateAllowIngredientRemoval) {
       payload.allow_ingredient_removal_extra = updates.allow_ingredient_removal_extra;
     }
@@ -2341,15 +2646,26 @@ export const api = {
     }
 
     if (updates.recipe) {
-      await supabase.from('product_recipes').delete().eq('product_id', productId);
+      // Primero entra la receta nueva y después sale la vieja: un corte no deja el plato sin receta.
+      const context = 'No se pudo guardar la receta. Guárdala de nuevo';
+      const previous = unwrapOr<Array<{ id: string }> | null>(
+        await supabase.from('product_recipes').select('id').eq('product_id', productId),
+        context,
+      );
       if (updates.recipe.length > 0) {
-        await supabase.from('product_recipes').insert(
-          updates.recipe.map(item => ({
-            product_id: productId,
-            ingredient_id: item.ingredient_id,
-            qte_utilisee: item.qte_utilisee,
-          })),
+        unwrapOr(
+          await supabase.from('product_recipes').insert(
+            updates.recipe.map(item => ({
+              product_id: productId,
+              ingredient_id: item.ingredient_id,
+              qte_utilisee: item.qte_utilisee,
+            })),
+          ),
+          context,
         );
+      }
+      if (previous?.length) {
+        unwrapOr(await supabase.from('product_recipes').delete().in('id', previous.map(row => row.id)), context);
       }
     }
 
@@ -2369,8 +2685,8 @@ export const api = {
         await supabase.storage.from('product-images').remove([imagePath]);
       }
     }
-    await supabase.from('product_recipes').delete().eq('product_id', productId);
-    await supabase.from('products').delete().eq('id', productId);
+    // La receta se borra con el producto (on delete cascade).
+    unwrapOr(await supabase.from('products').delete().eq('id', productId), 'No se pudo eliminar el producto');
     publishOrderChange();
   },
 
@@ -2398,7 +2714,7 @@ export const api = {
   },
 
   deleteCategory: async (categoryId: string): Promise<void> => {
-    await supabase.from('categories').delete().eq('id', categoryId);
+    unwrapOr(await supabase.from('categories').delete().eq('id', categoryId), 'No se pudo eliminar la categoría');
     publishOrderChange();
   },
 
@@ -2449,35 +2765,39 @@ export const api = {
       throw new Error('Unit price must be a non-negative number');
     }
 
-    const ingredientResponse = await supabase
-      .from('ingredients')
-      .select('id, nom, unite, stock_minimum, stock_actuel, prix_unitaire')
-      .eq('id', ingredientId)
-      .single();
-    const ingredientRow = unwrap<SupabaseIngredientRow>(
-      ingredientResponse as SupabaseResponse<SupabaseIngredientRow>,
-    );
-
-    const currentStock = toNumber(ingredientRow.stock_actuel) ?? 0;
-    const currentPrice = toNumber(ingredientRow.prix_unitaire) ?? 0;
     const purchaseQuantity = Number(quantity);
-    const totalStock = currentStock + purchaseQuantity;
-    const totalCost = currentStock * currentPrice + purchaseQuantity * unitPrice;
-    const updatedUnitPrice = totalStock > 0 ? totalCost / totalStock : 0;
+    let updatedRow: SupabaseIngredientRow | undefined;
+    // Una venta puede descontar este ingrediente entre la lectura y la escritura: entonces se vuelve a leer.
+    for (let vuelta = 0; !updatedRow && vuelta < 8; vuelta += 1) {
+      const ingredientResponse = await supabase
+        .from('ingredients')
+        .select('id, nom, unite, stock_minimum, stock_actuel, prix_unitaire')
+        .eq('id', ingredientId)
+        .single();
+      const ingredientRow = unwrap<SupabaseIngredientRow>(
+        ingredientResponse as SupabaseResponse<SupabaseIngredientRow>,
+      );
 
-    const updateResponse = await supabase
-      .from('ingredients')
-      .update({
-        stock_actuel: totalStock,
-        prix_unitaire: updatedUnitPrice,
-      })
-      .eq('id', ingredientId)
-      .select('id, nom, unite, stock_minimum, stock_actuel, prix_unitaire')
-      .single();
+      const currentStock = toNumber(ingredientRow.stock_actuel) ?? 0;
+      const currentPrice = toNumber(ingredientRow.prix_unitaire) ?? 0;
+      const totalStock = currentStock + purchaseQuantity;
+      const totalCost = currentStock * currentPrice + purchaseQuantity * unitPrice;
 
-    const updatedRow = unwrap<SupabaseIngredientRow>(
-      updateResponse as SupabaseResponse<SupabaseIngredientRow>,
-    );
+      const updateResponse = await supabase
+        .from('ingredients')
+        .update({
+          stock_actuel: totalStock,
+          prix_unitaire: totalStock > 0 ? totalCost / totalStock : 0,
+        })
+        .eq('id', ingredientId)
+        .gte('stock_actuel', currentStock - 0.000001)
+        .lte('stock_actuel', currentStock + 0.000001)
+        .select('id, nom, unite, stock_minimum, stock_actuel, prix_unitaire');
+      [updatedRow] = unwrap<SupabaseIngredientRow[]>(updateResponse as SupabaseResponse<SupabaseIngredientRow[]>);
+    }
+    if (!updatedRow) {
+      throw new Error('No se pudo agregar la compra. Inténtalo de nuevo.');
+    }
 
     const purchaseResponse = await supabase.from('purchases').insert({
       ingredient_id: ingredientId,
@@ -2487,7 +2807,7 @@ export const api = {
     });
 
     if (purchaseResponse.error) {
-      throw new Error(purchaseResponse.error.message);
+      throw new Error('El stock ya subió, pero la compra no quedó anotada en el historial. No la agregues otra vez.');
     }
 
     notificationsService.publish('notifications_updated');
@@ -2501,13 +2821,14 @@ export const api = {
       .eq('ingredient_id', ingredientId)
       .limit(1);
 
-    const { data: relatedRecipes } = relatedRecipesResponse;
+    // Borrar un ingrediente también borraría sus líneas de receta: si no se pudo comprobar, no se borra.
+    const relatedRecipes = unwrapOr<unknown[] | null>(relatedRecipesResponse, 'No se pudo comprobar si está en una receta');
 
     if (relatedRecipes && relatedRecipes.length > 0) {
       return { success: false };
     }
 
-    await supabase.from('ingredients').delete().eq('id', ingredientId);
+    unwrapOr(await supabase.from('ingredients').delete().eq('id', ingredientId), 'No se pudo eliminar el ingrediente');
     notificationsService.publish('notifications_updated');
     return { success: true };
   },
@@ -2551,20 +2872,25 @@ export const api = {
   },
 
   getTakeawayOrders: async (): Promise<{ pending: Order[]; ready: Order[] }> => {
-    const response = await runOrdersQueryWithFallback(query =>
-      query.in('type', ['a_emporter', 'pedir_en_linea']),
+    // Se filtra en la base: esta lista se relee cada 10 segundos y el historial no hace falta.
+    const [pending, ready] = await Promise.all(
+      [
+        (query: ReturnType<typeof selectOrdersQuery>) => query.eq('statut', 'pendiente_validacion').eq('estado_cocina', 'no_enviado'),
+        (query: ReturnType<typeof selectOrdersQuery>) => query.eq('estado_cocina', 'listo'),
+      ].map(async filtrar => {
+        const response = await runOrdersQueryWithFallback(query => filtrar(query.in('type', ['a_emporter', 'pedir_en_linea'])));
+        return unwrap<SupabaseOrderRow[]>(response as SupabaseResponse<SupabaseOrderRow[]>).map(mapOrderRow);
+      }),
     );
-    const rows = unwrap<SupabaseOrderRow[]>(response as SupabaseResponse<SupabaseOrderRow[]>);
-    const orders = rows.map(mapOrderRow);
-    return {
-      pending: orders.filter(order => order.statut === 'pendiente_validacion' && order.estado_cocina === 'no_enviado'),
-      ready: orders.filter(order => order.estado_cocina === 'listo'),
-    };
+    return { pending: pending!, ready: ready! };
   },
 
   getOrderById: async (orderId: string): Promise<Order | undefined> => {
     const order = await fetchOrderById(orderId);
-    return order ?? undefined;
+    if (order && resolverMovimientos(movement => movement.pedidoId === orderId, order.items).length > 0) {
+      void procesarExistencias();
+    }
+    return rememberOrder(order) ?? undefined;
   },
 
   createOrGetOrderByTableId: async (tableId: string, options?: { couverts?: number }): Promise<Order> => {
@@ -2581,8 +2907,9 @@ export const api = {
 
     if (tableRow.commande_id) {
       const existingOrder = await fetchOrderById(tableRow.commande_id);
-      if (existingOrder) {
-        return existingOrder;
+      // Un pedido ya cerrado no debe seguir ocupando la mesa: se abre uno nuevo.
+      if (existingOrder && existingOrder.statut !== 'finalisee') {
+        return rememberOrder(existingOrder);
       }
     }
 
@@ -2591,7 +2918,7 @@ export const api = {
       tableRow.couverts ??
       (Number.isInteger(tableRow.capacite) && tableRow.capacite > 0 ? tableRow.capacite : null);
     if (!Number.isInteger(couvertsCandidate) || couvertsCandidate <= 0) {
-      throw new Error('Le nombre de couverts sélectionné est requis pour ouvrir la table.');
+      throw new Error('Elige el número de cubiertos para abrir la mesa.');
     }
     const couvertsForOrder = couvertsCandidate;
     const nowIso = new Date().toISOString();
@@ -2606,13 +2933,15 @@ export const api = {
         estado_cocina: 'no_enviado',
         date_creation: nowIso,
         payment_status: 'unpaid',
+        subtotal: 0,
+        total_discount: 0,
         total: 0,
       })
       .select('*')
       .single();
     const insertedRow = unwrap<SupabaseOrderRow>(insertResponse as SupabaseResponse<SupabaseOrderRow>);
 
-    await supabase
+    const linkQuery = supabase
       .from('restaurant_tables')
       .update({
         statut: 'en_cuisine',
@@ -2620,254 +2949,104 @@ export const api = {
         couverts: couvertsForOrder,
       })
       .eq('id', tableId);
+    const linkResponse = await (tableRow.commande_id
+      ? linkQuery.eq('commande_id', tableRow.commande_id)
+      : linkQuery.is('commande_id', null)
+    ).select('id');
+
+    if (linkResponse.error) {
+      await discardIncompleteOrder(insertedRow.id);
+      throw new Error(`No se pudo abrir la mesa: ${linkResponse.error.message}`);
+    }
+
+    if (!linkResponse.data || linkResponse.data.length === 0) {
+      // Otra tableta abrió la mesa en el mismo instante: se usa su pedido.
+      await discardIncompleteOrder(insertedRow.id);
+      const currentTable = await supabase.from('restaurant_tables').select('commande_id').eq('id', tableId).maybeSingle();
+      const currentOrderId = unwrapOr<{ commande_id: string | null } | null>(currentTable, 'No se pudo abrir la mesa')?.commande_id;
+      const currentOrder = currentOrderId ? await fetchOrderById(currentOrderId) : null;
+      if (!currentOrder || currentOrder.statut === 'finalisee') {
+        throw new Error('No se pudo abrir la mesa. Inténtalo de nuevo.');
+      }
+      return rememberOrder(currentOrder);
+    }
 
     publishOrderChange();
-    return mapOrderRow(insertedRow);
+    return rememberOrder(mapOrderRow(insertedRow));
   },
 
-  cancelUnsentTableOrder: async (orderId: string): Promise<void> => {
-    const existingOrder = await fetchOrderById(orderId);
-    if (!existingOrder) {
+  /**
+   * Cierra una mesa sin nada enviado a cocina y devuelve las existencias.
+   * Con `knownItemIds` solo retira esos platos: si otra tableta agregó otros, el pedido y la mesa se quedan.
+   */
+  cancelUnsentTableOrder: async (orderId: string, options?: { knownItemIds?: string[] }): Promise<void> => {
+    let order = await fetchOrderById(orderId);
+    if (!order) {
+      resolverMovimientos(movement => movement.pedidoId === orderId, []);
+      await procesarExistencias();
       return;
     }
 
-    const hasBeenSent = existingOrder.estado_cocina !== 'no_enviado'
-      || existingOrder.items.some(item => item.estado !== 'en_attente');
-
-    if (hasBeenSent) {
+    const hasBeenSent = (current: Order) =>
+      current.estado_cocina !== 'no_enviado' || current.items.some(item => item.estado !== 'en_attente');
+    if (hasBeenSent(order)) {
       return;
     }
 
-    await supabase.from('order_items').delete().eq('order_id', orderId);
-    await supabase.from('orders').delete().eq('id', orderId);
-
-    if (existingOrder.table_id) {
-      await supabase
-        .from('restaurant_tables')
-        .update({ statut: 'libre', commande_id: null, couverts: null })
-        .eq('id', existingOrder.table_id);
+    const known = options?.knownItemIds
+      ? new Set(options.knownItemIds.map(id => resolveItemId(orderId, id)))
+      : null;
+    const isRemoved = (item: OrderItem) => !known || known.has(item.id);
+    if (order.items.some(isRemoved)) {
+      ({ order } = await saveOrderItems(orderId, {
+        items: order.items.filter(item => !isRemoved(item)),
+        baseItems: order.items,
+        removedItemIds: [],
+        payload: {},
+        amounts: {},
+      }));
     }
+
+    if (order.items.length > 0 || hasBeenSent(order)) {
+      publishOrderChange();
+      return;
+    }
+
+    await releaseTableForOrder(order);
+    unwrapOr(
+      await supabase.from('orders').delete().eq('id', orderId).eq('estado_cocina', 'no_enviado'),
+      'No se pudo cancelar el pedido',
+    );
     publishOrderChange();
   },
 
+  // Las dos pasan por updateOrder: mismas columnas, mismos controles de error, mismas cuentas y existencias.
   addOrderItems: async (orderId: string, items: Omit<OrderItem, 'id'>[]): Promise<Order> => {
-    const nowIso = new Date().toISOString();
-    await runOrderItemsMutationWithSelectedExtrasFallback(includeSelectedExtras => {
-      const itemsWithOrderId = items.map(item =>
-        applyOrderItemSelectedExtras(
-          {
-            ...item,
-            order_id: orderId,
-            estado: 'en_attente',
-            date_envoi: nowIso,
-          },
-          item.selected_extras,
-          includeSelectedExtras,
-        ),
-      );
-
-      return supabase.from('order_items').insert(itemsWithOrderId) as Promise<SupabaseResponse<OrderItem[]>>;
-    });
-
-    const updatedOrder = await fetchOrderById(orderId);
-    if (!updatedOrder) {
-      throw new Error('Order not found after adding items');
+    const order = await fetchOrderById(orderId);
+    if (!order) {
+      throw new Error('No se encontró el pedido.');
     }
 
-    try {
-      const itemsForStock = items.map(item => ({
-        ...item,
-        excluded_ingredients: item.excluded_ingredients ?? [],
-        selected_extras: item.selected_extras ?? [],
-      })) as OrderItem[];
-      await deductIngredientsStockForOrderItems(itemsForStock);
-    } catch (error) {
-      console.error('Failed to deduct ingredient stock after adding order items', error);
-    }
-
-    publishOrderChange();
-    return updatedOrder;
+    const newItems = items.map<OrderItem>(item => ({ ...item, id: nuevoUuid(), estado: 'en_attente' }));
+    return api.updateOrder(orderId, { items: [...order.items, ...newItems], baseItems: order.items });
   },
 
-  updateOrderItems: async (orderId: string, items: OrderItem[]): Promise<Order> => {
-    const existingOrder = await fetchOrderById(orderId);
-    if (!existingOrder) {
-      throw new Error('Order not found');
-    }
+  updateOrderItems: async (orderId: string, items: OrderItem[]): Promise<Order> =>
+    api.updateOrder(orderId, { items }),
 
-    const existingItemIds = new Set(existingOrder.items.map(item => item.id));
-    const incomingItemIds = new Set(items.map(item => item.id));
-
-    const itemsToInsert = items.filter(item => !existingItemIds.has(item.id));
-    const itemsToUpdate = items.filter(item => existingItemIds.has(item.id));
-    const itemsToDelete = existingOrder.items.filter(item => !incomingItemIds.has(item.id));
-
-    const nowIso = new Date().toISOString();
-
-    if (itemsToInsert.length > 0) {
-      await runOrderItemsMutationWithSelectedExtrasFallback(includeSelectedExtras =>
-        supabase.from('order_items').insert(
-          itemsToInsert.map(item =>
-            applyOrderItemSelectedExtras(
-              {
-                ...item,
-                order_id: orderId,
-                estado: 'en_attente',
-                date_envoi: nowIso,
-              },
-              item.selected_extras,
-              includeSelectedExtras,
-            ),
-          ),
-        ) as Promise<SupabaseResponse<OrderItem[]>>,
-      );
-    }
-
-    if (itemsToUpdate.length > 0) {
-      await Promise.all(
-        itemsToUpdate.map(item =>
-          runOrderItemsMutationWithSelectedExtrasFallback(includeSelectedExtras =>
-            supabase
-              .from('order_items')
-              .update(
-                applyOrderItemSelectedExtras(
-                  {
-                    produit_id: item.produitRef,
-                    nom_produit: item.nom_produit,
-                    prix_unitaire: item.prix_unitaire,
-                    quantite: item.quantite,
-                    excluded_ingredients: item.excluded_ingredients ?? [],
-                    commentaire: item.commentaire,
-                    estado: item.estado ?? 'en_attente',
-                    date_envoi: item.date_envoi ? new Date(item.date_envoi).toISOString() : nowIso,
-                  },
-                  item.selected_extras,
-                  includeSelectedExtras,
-                ),
-              )
-              .eq('id', item.id) as Promise<SupabaseResponse<OrderItem[]>>,
-          ),
-        ),
-      );
-    }
-
-    if (itemsToDelete.length > 0) {
-      await supabase.from('order_items').delete().in('id', itemsToDelete.map(item => item.id));
-    }
-
-    publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
-    if (!updatedOrder) {
-      throw new Error('Order not found after item update');
-    }
-    return updatedOrder;
-  },
-
+  /**
+   * Con `items`, guarda solo lo que esta tableta cambió desde `baseItems` (o desde su última lectura):
+   * los platos que otra tableta agregó, cambió o retiró entretanto se respetan.
+   */
   updateOrder: async (
     orderId: string,
-    updates: Partial<Order> & { removedItemIds?: string[] },
-    options?: PublishOrderChangeOptions,
+    updates: Partial<Order> & { removedItemIds?: string[]; baseItems?: OrderItem[] },
+    options?: PublishOrderChangeOptions & {
+      /** Platos que no se retiraron porque la cocina ya los tiene. */
+      onKeptItems?: (itemIds: string[]) => void;
+    },
   ): Promise<Order> => {
-    const { items: incomingItems, clientInfo, removedItemIds = [], ...rest } = updates;
-
-    let existingItems: OrderItem[] = [];
-    let resolvedIncomingItems: OrderItem[] | undefined = incomingItems;
-    let itemsForStockDeduction: OrderItem[] = [];
-    if (incomingItems) {
-      const existingOrder = await fetchOrderById(orderId);
-      if (!existingOrder) {
-        throw new Error('Order not found');
-      }
-
-      existingItems = existingOrder.items;
-      resolvedIncomingItems = resolveIncomingItemsWithPersistedIds(incomingItems, existingItems);
-
-      const existingItemIds = new Set(existingItems.map(item => item.id));
-      const itemsToInsert = resolvedIncomingItems.filter(item => !isUuid(item.id) || !existingItemIds.has(item.id));
-      const itemsToUpdate = resolvedIncomingItems.filter(
-        item => isUuid(item.id) && existingItemIds.has(item.id),
-      );
-      itemsForStockDeduction = [];
-
-      const prepareItemForStockDeduction = (item: OrderItem, quantity?: number): OrderItem => ({
-        ...item,
-        quantite: quantity ?? item.quantite,
-        commentaire: item.commentaire ?? '',
-        estado: item.estado ?? 'en_attente',
-        excluded_ingredients: item.excluded_ingredients ?? [],
-        selected_extras: item.selected_extras ?? [],
-      });
-
-      if (itemsToInsert.length > 0) {
-        await runOrderItemsMutationWithSelectedExtrasFallback(includeSelectedExtras =>
-          supabase.from('order_items').insert(
-            itemsToInsert.map(item =>
-              applyOrderItemSelectedExtras(
-                {
-                  ...(isUuid(item.id) ? { id: item.id } : {}),
-                  order_id: orderId,
-                  produit_id: item.produitRef,
-                  nom_produit: item.nom_produit,
-                  prix_unitaire: item.prix_unitaire,
-                  quantite: item.quantite,
-                  excluded_ingredients: item.excluded_ingredients ?? [],
-                  commentaire: item.commentaire ?? null,
-                  estado: item.estado ?? 'en_attente',
-                  date_envoi: item.date_envoi ? new Date(item.date_envoi).toISOString() : null,
-                },
-                item.selected_extras,
-                includeSelectedExtras,
-              ),
-            ),
-          ) as Promise<SupabaseResponse<OrderItem[]>>,
-        );
-
-        itemsForStockDeduction.push(...itemsToInsert.map(item => prepareItemForStockDeduction(item)));
-      }
-
-      if (itemsToUpdate.length > 0) {
-        await Promise.all(
-          itemsToUpdate.map(item =>
-            runOrderItemsMutationWithSelectedExtrasFallback(includeSelectedExtras =>
-              supabase
-                .from('order_items')
-                .update(
-                  applyOrderItemSelectedExtras(
-                    {
-                      produit_id: item.produitRef,
-                      nom_produit: item.nom_produit,
-                      prix_unitaire: item.prix_unitaire,
-                      quantite: item.quantite,
-                      excluded_ingredients: item.excluded_ingredients ?? [],
-                      commentaire: item.commentaire ?? null,
-                      estado: item.estado ?? 'en_attente',
-                      date_envoi: item.date_envoi ? new Date(item.date_envoi).toISOString() : null,
-                    },
-                    item.selected_extras,
-                    includeSelectedExtras,
-                  ),
-                )
-                .eq('id', item.id) as Promise<SupabaseResponse<OrderItem[]>>,
-            ),
-          ),
-        );
-
-        for (const item of itemsToUpdate) {
-          const existingItem = existingItems.find(existing => existing.id === item.id);
-          if (!existingItem) {
-            continue;
-          }
-
-          const incomingQuantity = item.quantite;
-          const existingQuantity = existingItem.quantite;
-
-          if (incomingQuantity > existingQuantity) {
-            const additionalQuantity = incomingQuantity - existingQuantity;
-            itemsForStockDeduction.push(prepareItemForStockDeduction(item, additionalQuantity));
-          }
-        }
-      }
-    }
+    const { items: incomingItems, baseItems, clientInfo, removedItemIds = [], ...rest } = updates;
 
     const payload: Record<string, unknown> = {};
 
@@ -2881,7 +3060,7 @@ export const api = {
     if (rest.payment_method !== undefined) payload.payment_method = rest.payment_method;
     if (rest.payment_receipt_url !== undefined) payload.payment_receipt_url = rest.payment_receipt_url;
     if (rest.receipt_url !== undefined) payload.receipt_url = rest.receipt_url;
-    if (rest.total !== undefined) payload.total = rest.total;
+    if (rest.promo_code !== undefined) payload.promo_code = rest.promo_code;
     if (rest.profit !== undefined) payload.profit = rest.profit;
 
     if (rest.date_creation !== undefined) payload.date_creation = toIsoString(rest.date_creation);
@@ -2889,42 +3068,46 @@ export const api = {
     if (rest.date_listo_cuisine !== undefined) payload.date_listo_cuisine = toIsoString(rest.date_listo_cuisine);
     if (rest.date_servido !== undefined) payload.date_servido = toIsoString(rest.date_servido);
 
-    if (resolvedIncomingItems) {
-      payload.total = resolvedIncomingItems.reduce((sum, item) => sum + item.prix_unitaire * item.quantite, 0);
-    }
-
-    const incomingItemIds = new Set((resolvedIncomingItems ?? []).map(item => item.id));
-    const persistedIdsToDelete = new Set<string>();
-
-    removedItemIds.filter(id => isUuid(id)).forEach(id => persistedIdsToDelete.add(id));
-
-    existingItems
-      .filter(item => isUuid(item.id) && !incomingItemIds.has(item.id))
-      .forEach(item => persistedIdsToDelete.add(item.id));
-
-    if (persistedIdsToDelete.size > 0) {
-      await supabase
-        .from('order_items')
-        .delete()
-        .in('id', Array.from(persistedIdsToDelete));
-    }
-
     if (clientInfo) {
       payload.client_nom = clientInfo?.nom ?? null;
       payload.client_telephone = clientInfo?.telephone ?? null;
       payload.client_adresse = clientInfo?.adresse ?? null;
     }
 
-    if (Object.keys(payload).length > 0) {
-      await supabase.from('orders').update(payload).eq('id', orderId);
+    if (incomingItems) {
+      const { order, keptItemIds } = await saveOrderItems(orderId, {
+        items: incomingItems,
+        baseItems,
+        removedItemIds,
+        payload,
+        amounts: { subtotal: rest.subtotal, total_discount: rest.total_discount, total: rest.total },
+      });
+      publishOrderChange({ includeNotifications: options?.includeNotifications ?? true });
+      if (keptItemIds.length > 0) {
+        options?.onKeptItems?.(keptItemIds);
+      }
+      return order;
     }
 
-    if (resolvedIncomingItems && itemsForStockDeduction.length > 0) {
-      try {
-        await deductIngredientsStockForOrderItems(itemsForStockDeduction);
-      } catch (error) {
-        console.error('Failed to deduct ingredient stock after updating order', error);
+    if (rest.subtotal !== undefined || rest.total_discount !== undefined || rest.total !== undefined) {
+      const existingOrder = await fetchOrderById(orderId);
+      if (!existingOrder) {
+        throw new Error('No se encontró el pedido.');
       }
+      Object.assign(
+        payload,
+        resolveOrderTotals({
+          type: rest.type ?? existingOrder.type,
+          items: existingOrder.items,
+          subtotal: rest.subtotal ?? (rest.total !== undefined ? undefined : existingOrder.subtotal),
+          total_discount: rest.total_discount ?? existingOrder.total_discount,
+          total: rest.total ?? existingOrder.total,
+        }),
+      );
+    }
+
+    if (Object.keys(payload).length > 0) {
+      await updateOrderRow(orderId, payload, 'No se pudo guardar el pedido');
     }
 
     publishOrderChange({ includeNotifications: options?.includeNotifications ?? true });
@@ -2932,15 +3115,7 @@ export const api = {
     if (!updatedOrder) {
       throw new Error('Order not found after update');
     }
-
-    if (resolvedIncomingItems) {
-      return {
-        ...updatedOrder,
-        items: reorderOrderItems(resolvedIncomingItems, updatedOrder.items),
-      };
-    }
-
-    return updatedOrder;
+    return rememberOrder(updatedOrder);
   },
 
   sendOrderToKitchen: async (orderId: string, itemIds?: string[]): Promise<Order> => {
@@ -2970,125 +3145,121 @@ export const api = {
     }
 
     const nowIso = new Date().toISOString();
-    await supabase
-      .from('order_items')
-      .update({ estado: 'enviado', date_envoi: nowIso })
-      .in('id', persistedIds);
-
-    await supabase
-      .from('orders')
-      .update({ estado_cocina: 'recibido', date_envoi_cuisine: nowIso })
-      .eq('id', orderId);
-
-    if (order.table_id) {
-      await supabase
-        .from('restaurant_tables')
-        .update({ statut: 'en_cuisine' })
-        .eq('id', order.table_id);
+    const context = 'No se pudo enviar a cocina';
+    // Solo los que siguen pendientes: otra tableta pudo enviarlos ya, y la cocina marcarlos como listos.
+    const sentRows =
+      unwrapOr<Array<{ id: string }>>(
+        await supabase
+          .from('order_items')
+          .update({ estado: 'enviado', date_envoi: nowIso })
+          .in('id', persistedIds)
+          .eq('estado', 'en_attente')
+          .select('id'),
+        context,
+      ) ?? [];
+    if (sentRows.length === 0) {
+      return rememberOrder((await fetchOrderById(orderId)) ?? order);
     }
 
+    try {
+      await updateOrderRow(
+        orderId,
+        { estado_cocina: 'recibido', date_envoi_cuisine: nowIso, ...orderTotalsPayload(order) },
+        context,
+      );
+    } catch (error) {
+      // Sin esto los platos quedarían como enviados sin que la cocina los vea.
+      const revert = await supabase
+        .from('order_items')
+        .update({ estado: 'en_attente', date_envoi: null })
+        .in('id', sentRows.map(row => row.id))
+        .eq('estado', 'enviado');
+      if (revert.error) {
+        console.error('No se pudieron devolver los platos a pendiente', revert.error);
+      }
+      throw error;
+    }
+
+    await updateTableStatusForOrder(order, 'en_cuisine');
+
     publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
+    // Si otra tableta cambió platos en este instante, las cuentas se corrigen aquí.
+    const updatedOrder = (await settleOrder(orderId))?.order;
     if (!updatedOrder) {
       throw new Error('Order not found after sending to kitchen');
     }
-    return updatedOrder;
+    return rememberOrder(updatedOrder);
   },
 
   markOrderAsReady: async (orderId: string): Promise<Order> => {
-    const nowIso = new Date().toISOString();
-    await supabase
-      .from('orders')
-      .update({ estado_cocina: 'listo', date_listo_cuisine: nowIso })
-      .eq('id', orderId);
-
     const order = await fetchOrderById(orderId);
-    if (order?.table_id) {
-      await supabase
-        .from('restaurant_tables')
-        .update({ statut: 'para_entregar' })
-        .eq('id', order.table_id);
+    if (!order) {
+      throw new Error('No se encontró el pedido.');
+    }
+    if (order.statut === 'finalisee') {
+      return order;
     }
 
+    await updateOrderRow(
+      orderId,
+      { estado_cocina: 'listo', date_listo_cuisine: new Date().toISOString(), ...orderTotalsPayload(order) },
+      'No se pudo marcar el pedido como listo',
+    );
+    await updateTableStatusForOrder(order, 'para_entregar');
+
     publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
+    // Si otra tableta cambió platos en este instante, las cuentas se corrigen aquí.
+    const updatedOrder = (await settleOrder(orderId))?.order;
     if (!updatedOrder) {
       throw new Error('Order not found after ready update');
     }
-    return updatedOrder;
+    return rememberOrder(updatedOrder);
   },
 
   markOrderAsServed: async (orderId: string): Promise<Order> => {
-    const existingOrder = await fetchOrderById(orderId);
-    if (!existingOrder) {
-      throw new Error('Order not found');
+    const order = await fetchOrderById(orderId);
+    if (!order) {
+      throw new Error('No se encontró el pedido.');
+    }
+    if (order.statut === 'finalisee') {
+      return order;
     }
 
-    const nowIso = new Date().toISOString();
-    await supabase
-      .from('orders')
-      .update({ estado_cocina: 'servido', date_servido: nowIso })
-      .eq('id', orderId);
-
-    if (existingOrder.table_id) {
-      await supabase
-        .from('restaurant_tables')
-        .update({ statut: 'para_pagar' })
-        .eq('id', existingOrder.table_id);
-    }
+    await updateOrderRow(
+      orderId,
+      { estado_cocina: 'servido', date_servido: new Date().toISOString(), ...orderTotalsPayload(order) },
+      'No se pudo marcar el pedido como entregado',
+    );
+    await updateTableStatusForOrder(order, 'para_pagar');
 
     publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
+    // Si otra tableta cambió platos en este instante, las cuentas se corrigen aquí.
+    const updatedOrder = (await settleOrder(orderId))?.order;
     if (!updatedOrder) {
       throw new Error('Order not found after serve update');
     }
-    return updatedOrder;
+    return rememberOrder(updatedOrder);
   },
 
-  finalizeOrder: async (orderId: string, paymentMethod: Order['payment_method'], receiptUrl?: string): Promise<Order> => {
-    const order = await fetchOrderById(orderId);
-    if (!order) {
-      throw new Error('Order not found');
-    }
-
-    const nowIso = new Date().toISOString();
-    await supabase
-      .from('orders')
-      .update({
-        statut: 'finalisee',
-        payment_status: 'paid',
-        payment_method: paymentMethod,
-        payment_receipt_url: receiptUrl ?? null,
-        date_servido: nowIso,
-        total: order.total, // Assurez-vous que le total final est stocké
-        subtotal: order.subtotal, // Assurez-vous que le sous-total est stocké
-        total_discount: order.total_discount, // Assurez-vous que la réduction totale est stockée
-        promo_code: order.promo_code, // Assurez-vous que le code promo est stocké
-        applied_promotions: order.applied_promotions ? JSON.stringify(order.applied_promotions) : null, // Assurez-vous que les promotions appliquées sont stockées
-      })
-      .eq('id', orderId);
-
-    // Vérifier si table_id est un UUID valide avant de mettre à jour restaurant_tables
-    if (order.table_id) {
-      await supabase
-        .from('restaurant_tables')
-        .update({ statut: 'libre', commande_id: null, couverts: null })
-        .eq('id', order.table_id);
-    }
-
-    publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
-    if (!updatedOrder) {
-      throw new Error('Order not found after finalization');
-    }
-    const totalProfit = await createSalesEntriesForOrder(updatedOrder);
-    return { ...updatedOrder, profit: totalProfit };
-  },
+  /** `expectedTotal`: total que ve el mesero. Si otra tableta cambió la cuenta, no se cobra y se avisa. */
+  finalizeOrder: async (
+    orderId: string,
+    paymentMethod: Order['payment_method'],
+    receiptUrl?: string,
+    options?: { expectedTotal?: number },
+  ): Promise<Order> =>
+    closeOrder(orderId, {
+      method: paymentMethod,
+      received: true,
+      receiptUrl: receiptUrl ?? null,
+      expectedTotal: options?.expectedTotal,
+    }),
 
   submitCustomerOrder: async (orderData: {
     items: OrderItem[];
     clientInfo?: { nom: string; telephone: string; adresse?: string };
     receipt_url?: string;
+    total?: number;
     subtotal?: number;
     total_discount?: number;
     promo_code?: string;
@@ -3106,13 +3277,11 @@ export const api = {
         estado_cocina: 'no_enviado',
         date_creation: nowIso,
         payment_status: 'unpaid',
-                total: orderData.total ?? orderData.items.reduce((sum, item) => sum + item.prix_unitaire * item.quantite, 0),
+        ...resolveOrderTotals({ ...orderData, type: 'a_emporter' }),
         client_nom: orderData.clientInfo?.nom ?? null,
         client_telephone: orderData.clientInfo?.telephone ?? null,
         client_adresse: orderData.clientInfo?.adresse ?? null,
         receipt_url: orderData.receipt_url ?? null,
-        subtotal: orderData.subtotal ?? null,
-        total_discount: orderData.total_discount ?? null,
         promo_code: orderData.promo_code ?? null,
         applied_promotions: orderData.applied_promotions ? JSON.stringify(orderData.applied_promotions) : null,
       })
@@ -3150,6 +3319,7 @@ export const api = {
       );
       if (insertResult.error) {
         console.error('Error inserting order items:', insertResult.error);
+        await discardIncompleteOrder(orderRow.id);
         throw new Error(`Failed to insert order items: ${insertResult.error.message}`);
       }
     }
@@ -3166,66 +3336,84 @@ export const api = {
     return fetchOrderById(orderId);
   },
 
-  validateTakeawayOrder: async (orderId: string): Promise<Order> => {
+  /** Validar es confirmar que el pago llegó: sin pago recibido y medio de pago, el pedido no va a cocina. */
+  validateTakeawayOrder: async (orderId: string, payment: OrderPayment = {}): Promise<Order> => {
+    const order = await fetchOrderById(orderId);
+    if (!order) {
+      throw new Error('No se encontró el pedido.');
+    }
+    if (order.statut === 'rechazado') {
+      throw new Error('Este pedido ya se rechazó en otra pantalla.');
+    }
+    if (order.statut !== 'pendiente_validacion') {
+      return order;
+    }
+    const method = payment.method ?? order.payment_method;
+    if (payment.received !== true || !method) {
+      throw new Error('Confirma el pago recibido y el medio de pago antes de enviar el pedido a cocina.');
+    }
+
     const nowIso = new Date().toISOString();
-    const orderUpdate = await supabase
+    const context = 'No se pudo validar el pedido';
+    // Los platos primero: la cocina solo lee pedidos « recibido », así nunca recibe un pedido pagado con platos sin
+    // enviar, y si algo falla sigue en la lista. Solo los que esperan: una segunda validación no los reescribe.
+    unwrapOr(
+      await supabase
+        .from('order_items')
+        .update({ estado: 'enviado', date_envoi: nowIso })
+        .eq('order_id', orderId)
+        .eq('estado', 'en_attente'),
+      context,
+    );
+
+    const payload: OrderRowUpdate = {
+      statut: 'en_cours',
+      estado_cocina: 'recibido',
+      date_envoi_cuisine: nowIso,
+      payment_method: method,
+      payment_status: 'paid',
+      ...orderTotalsPayload(order),
+    };
+    // Solo si sigue por validar: otra pantalla pudo validarlo mientras tanto.
+    const response = await supabase
       .from('orders')
-      .update({
-        statut: 'en_cours',
-        estado_cocina: 'recibido',
-        payment_status: 'paid',
-        payment_method: 'tarjeta', // Assumer un paiement par carte pour les commandes en ligne validées
-        date_envoi_cuisine: nowIso,
-      })
-      .eq('id', orderId);
-
-    if (orderUpdate.error) {
-      console.error('Failed to update takeaway order status', orderUpdate.error);
-      throw new Error(`Failed to update takeaway order status: ${orderUpdate.error.message}`);
-    }
-
-    const itemsUpdate = await supabase
-      .from('order_items')
-      .update({ estado: 'enviado', date_envoi: nowIso })
-      .eq('order_id', orderId);
-
-    if (itemsUpdate.error) {
-      console.error('Failed to mark takeaway order items as sent', itemsUpdate.error);
-      throw new Error(`Failed to mark takeaway order items as sent: ${itemsUpdate.error.message}`);
-    }
+      .update(payload)
+      .eq('id', orderId)
+      .eq('statut', 'pendiente_validacion')
+      .select('id');
+    const rows = unwrapOr<Array<{ id: string }>>(response, context) ?? [];
 
     publishOrderChange();
     const updatedOrder = await fetchOrderById(orderId);
     if (!updatedOrder) {
-      throw new Error('Order not found after validation');
+      throw new Error(`${context}: ya no existe.`);
+    }
+    if (updatedOrder.statut === 'rechazado') {
+      throw new Error('Este pedido ya se rechazó en otra pantalla.');
+    }
+    if (rows.length === 0 && updatedOrder.statut === 'pendiente_validacion') {
+      throw new Error(`${context}: la base no guardó el cambio.`);
     }
     return updatedOrder;
   },
 
-  markTakeawayAsDelivered: async (orderId: string): Promise<Order> => {
-    const nowIso = new Date().toISOString();
-
-    await supabase
-      .from('orders')
-      .update({
-        statut: 'finalisee',
-        estado_cocina: 'entregada',
-        payment_method: 'transferencia',
-        date_servido: nowIso,
-      })
-      .eq('id', orderId);
-
+  /** La base lo hace todo de una vez: saca el pedido de la lista y devuelve sus existencias y sus promociones. */
+  rejectTakeawayOrder: async (orderId: string): Promise<void> => {
+    const response = await supabase.rpc('rechazar_pedido', { p_id: orderId });
     publishOrderChange();
-    const updatedOrder = await fetchOrderById(orderId);
-    if (!updatedOrder) {
-      throw new Error('Order not found after delivery');
-    }
-    const totalProfit = await createSalesEntriesForOrder(updatedOrder);
-    return { ...updatedOrder, profit: totalProfit };
+    unwrapOr(response, 'No se pudo rechazar el pedido');
   },
 
-  getNotificationCounts: async (): Promise<NotificationCounts> => {
-    const response = await runOrdersQueryWithFallback(query => query);
+  /** Sin `payment`, se conservan el medio y el estado de pago del pedido. */
+  markTakeawayAsDelivered: async (orderId: string, payment: OrderPayment = {}): Promise<Order> =>
+    closeOrder(orderId, payment, { estado_cocina: 'entregada' }),
+
+  /** `conExistencias: false`: el perfil no ve los ingredientes y no hace falta leerlos. */
+  getNotificationCounts: async ({ conExistencias = true }: { conExistencias?: boolean } = {}): Promise<NotificationCounts> => {
+    // Solo los pedidos que algún aviso cuenta.
+    const response = await runOrdersQueryWithFallback(query =>
+      query.or('estado_cocina.in.(recibido,listo),and(statut.eq.pendiente_validacion,estado_cocina.eq.no_enviado)'),
+    );
     const rows = unwrap<SupabaseOrderRow[]>(response as SupabaseResponse<SupabaseOrderRow[]>);
     const orders = rows.map(mapOrderRow);
 
@@ -3235,9 +3423,9 @@ export const api = {
       pendingTakeaway: orders.filter(order => isTakeawayOrder(order) && order.statut === 'pendiente_validacion' && order.estado_cocina === 'no_enviado').length,
       readyTakeaway: orders.filter(order => isTakeawayOrder(order) && order.estado_cocina === 'listo').length,
       kitchenOrders: orders.filter(order => order.estado_cocina === 'recibido').length,
-      lowStockIngredients: (await fetchIngredients()).filter(
-        ingredient => ingredient.stock_actuel <= ingredient.stock_minimum,
-      ).length,
+      lowStockIngredients: conExistencias
+        ? (await fetchIngredients()).filter(ingredient => ingredient.stock_actuel <= ingredient.stock_minimum).length
+        : 0,
       readyForService: orders.filter(order => order.type === 'sur_place' && order.estado_cocina === 'listo').length,
     };
   },
@@ -3250,7 +3438,12 @@ export const api = {
     clearRoleLoginsBefore(startIso);
 
     const [ordersResponse, categories, ingredients, productRowsResponse] = await Promise.all([
-      runOrdersQueryWithFallback(query => query.eq('statut', 'finalisee')),
+      // La fecha de referencia (abajo) es una de estas tres: nada anterior puede entrar en el informe.
+      leerPedidos(query =>
+        query
+          .eq('statut', 'finalisee')
+          .or(`date_servido.gte.${startIso},date_listo_cuisine.gte.${startIso},date_creation.gte.${startIso}`),
+      ),
       fetchCategories(),
       fetchIngredients(),
       runProductsQueryWithFallback((query, _includeBestSellerColumns, _includeExtrasColumn) => query),
@@ -3291,6 +3484,7 @@ export const api = {
     const clientsDuJour = clientsSurPlace + clientsEnLigne;
 
     let ventesDuJour = 0;
+    let totalDomicilios = 0;
     let totalPromotionsApplied = 0;
 
     const ingredientMap = new Map(ingredients.map(ingredient => [ingredient.id, ingredient]));
@@ -3308,13 +3502,16 @@ export const api = {
     orders.forEach(order => {
       const snapshot = getSnapshotForOrder(order);
       ventesDuJour += snapshot.totalRevenue;
+      totalDomicilios += resolveDeliveryRevenue(order);
       totalPromotionsApplied += snapshot.totalDiscount;
       order.items.forEach((item, index) => {
         const product = productMap.get(item.produitRef);
-        const categoryName = product ? categoryMap.get(product.categoria_id) ?? 'Sans catégorie' : 'Sans catégorie';
+        const categoryName = product ? categoryMap.get(product.categoria_id) ?? 'Sin categoría' : 'Sin categoría';
         const categoryId = product ? product.categoria_id : 'unknown';
         const entry = soldProductsByCategory.get(categoryId) ?? { categoryName, products: [] };
-        const existingProduct = entry.products.find(productItem => productItem.id === item.produitRef);
+        const existingProduct = entry.products.find(productItem =>
+          item.produitRef ? productItem.id === item.produitRef : !productItem.id && productItem.name === item.nom_produit,
+        );
         const netTotal = snapshot.netPerItem[index] ?? item.prix_unitaire * item.quantite;
         if (existingProduct) {
           existingProduct.quantity += item.quantite;
@@ -3355,6 +3552,7 @@ export const api = {
       clientsEnLigne,
       panierMoyen,
       ventesDuJour,
+      totalDomicilios,
       totalPromotionsApplied,
       soldProducts: Array.from(soldProductsByCategory.values()),
       extraIngredientsUsage: extrasUsage,
@@ -3366,15 +3564,21 @@ export const api = {
   },
 
   getSalesHistory: async (): Promise<Sale[]> => {
-    const response = await supabase.from('sales').select('*').order('sale_date', { ascending: false });
-    const rows = unwrap<SupabaseSaleRow[]>(response as SupabaseResponse<SupabaseSaleRow[]>);
-    return rows.map(mapSaleRow);
+    const response = await leerTodo<SupabaseSaleRow>(
+      (desde, hasta) =>
+        supabase
+          .from('sales')
+          .select('*')
+          .order('sale_date', { ascending: false })
+          .order('id')
+          .range(desde, hasta) as unknown as Promise<SupabaseResponse<SupabaseSaleRow[]>>,
+    );
+    return unwrap(response).map(mapSaleRow);
   },
 
   getFinalizedOrders: async (): Promise<Order[]> => {
-    const response = await runOrdersQueryWithFallback(query => query.eq('statut', 'finalisee'));
-    const rows = unwrap<SupabaseOrderRow[]>(response as SupabaseResponse<SupabaseOrderRow[]>);
-    return rows.map(mapOrderRow);
+    const response = await leerPedidos(query => query.eq('statut', 'finalisee'));
+    return unwrap(response).map(mapOrderRow);
   },
 
   createOrder: async (order: Partial<Order>): Promise<Order> => {
@@ -3391,9 +3595,13 @@ export const api = {
       estado_cocina: 'no_enviado',
       payment_status: normalizedPaymentStatus,
       date_creation: new Date().toISOString(),
-      total: order.total ?? 0,
-      subtotal: order.subtotal ?? 0,
-      total_discount: order.total_discount ?? 0,
+      ...resolveOrderTotals({
+        type: normalizedType,
+        items: order.items ?? [],
+        subtotal: order.subtotal,
+        total_discount: order.total_discount,
+        total: order.total,
+      }),
       promo_code: order.promo_code || null,
       applied_promotions: order.applied_promotions ? JSON.stringify(order.applied_promotions) : null,
       payment_method: normalizedPaymentMethod,
@@ -3410,6 +3618,8 @@ export const api = {
       .insert(orderPayload)
       .select(`
         id,
+        numero,
+        domicilio,
         type,
         table_id,
         table_nom,
@@ -3466,6 +3676,9 @@ export const api = {
           .insert(payload)
           .select('*') as Promise<SupabaseResponse<SupabaseOrderItemRow[]>>;
       });
+      if (itemsResponse.error) {
+        await discardIncompleteOrder(insertedOrder.id);
+      }
       const items = unwrap<SupabaseOrderItemRow[]>(itemsResponse as SupabaseResponse<SupabaseOrderItemRow[]>);
       insertedItems.push(...items.map(mapOrderItemRow));
     }
@@ -3550,17 +3763,14 @@ export const api = {
       };
     }
 
-    try {
-      await deductIngredientsStockForOrderItems(finalItems);
-    } catch (error) {
-      console.error('Failed to deduct ingredient stock after order creation', error);
-    }
-
-    try {
-      await recordPromotionUsagesForOrder(finalOrder);
-    } catch (error) {
-      console.error('Failed to record promotion usages for order', error);
-    }
+    confirmarMovimientos(
+      anotarMovimientos(
+        finalItems
+          .filter(item => isUuid(item.id) && isUuid(item.produitRef) && item.quantite > 0)
+          .map(item => ({ tipo: 'tomar', pedidoId: finalOrder.id, plato: item, origenId: item.id, de: 0, a: item.quantite })),
+      ),
+    );
+    await procesarExistencias();
 
     publishOrderChange({ includeNotifications: true });
     return finalOrder;

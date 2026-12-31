@@ -21,7 +21,7 @@ const CustomizationTooltip: React.FC<CustomizationTooltipProps> = ({
         onFocus={() => setIsVisible(true)}
         onBlur={() => setIsVisible(false)}
         className="text-slate-400 hover:text-slate-600 transition-colors"
-        aria-label="Aide"
+        aria-label="Ayuda"
       >
         {children || <HelpCircle className="h-4 w-4" />}
       </button>

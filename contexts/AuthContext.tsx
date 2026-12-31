@@ -1,11 +1,12 @@
-
-import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
 import { Role } from '../types';
-import { api } from '../services/api';
+import { alCambiarSesion, entrar, leerRolPropio, salir } from '../services/acceso';
 
 interface AuthContextType {
   role: Role | null;
   loading: boolean;
+  /** Hay una sesión guardada, pero el servidor no contesta para comprobarla. Se reintenta solo. */
+  sinConexion: boolean;
   login: (pin: string) => Promise<Role>;
   logout: () => void;
   refreshRole: () => Promise<void>;
@@ -13,103 +14,128 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const REINTENTO = 5_000;
+
+/** Antes el rol se guardaba en el navegador y se creía sin comprobar. */
+const borrarCasillasAntiguas = () => {
+  try {
+    localStorage.removeItem('oui-oui-tacos-role');
+    localStorage.removeItem('oui-oui-tacos-session');
+  } catch {
+    /* navegador sin almacenamiento */
+  }
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [role, setRole] = useState<Role | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sinConexion, setSinConexion] = useState(false);
+  const rolActual = useRef<Role | null>(null);
+  /** Cambia con cada entrada o salida: una lectura empezada antes ya no cuenta. */
+  const turno = useRef(0);
 
+  const poner = useCallback((nuevo: Role | null) => {
+    if (JSON.stringify(nuevo) !== JSON.stringify(rolActual.current)) {
+      rolActual.current = nuevo;
+      setRole(nuevo);
+    }
+  }, []);
+
+  /* Al abrir: la sesión guardada se comprueba en el servidor y el rol se lee de la base. */
   useEffect(() => {
-    const loadRoleFromStorage = async () => {
+    let activo = true;
+    let pendiente = true;
+    let reloj: ReturnType<typeof setTimeout> | undefined;
+    borrarCasillasAntiguas();
+
+    const restaurar = async () => {
+      clearTimeout(reloj);
+      const mio = turno.current;
+      const vigente = () => activo && pendiente && mio === turno.current;
       try {
-        const savedRole = localStorage.getItem('oui-oui-tacos-role');
-        const savedSession = localStorage.getItem('oui-oui-tacos-session');
-
-        if (!savedRole || !savedSession) {
-          localStorage.removeItem('oui-oui-tacos-role');
-          localStorage.removeItem('oui-oui-tacos-session');
-          return;
+        const guardado = await leerRolPropio();
+        if (vigente()) {
+          pendiente = false;
+          setSinConexion(false);
+          poner(guardado);
         }
-
-        const parsedRole: Role = JSON.parse(savedRole);
-        const parsedSession: { roleId?: string } = JSON.parse(savedSession);
-
-        if (!parsedRole?.id || parsedSession.roleId !== parsedRole.id) {
-          localStorage.removeItem('oui-oui-tacos-role');
-          localStorage.removeItem('oui-oui-tacos-session');
-          setRole(null);
-          return;
+      } catch {
+        if (vigente()) {
+          setSinConexion(true);
+          clearTimeout(reloj);
+          reloj = setTimeout(restaurar, REINTENTO);
         }
-
-        const freshRole = await api.getRoleById(parsedRole.id);
-        if (freshRole) {
-          setRole(freshRole);
-          localStorage.setItem('oui-oui-tacos-role', JSON.stringify(freshRole));
-          localStorage.setItem(
-            'oui-oui-tacos-session',
-            JSON.stringify({ roleId: freshRole.id, authenticatedAt: Date.now() })
-          );
-        } else {
-          localStorage.removeItem('oui-oui-tacos-role');
-          localStorage.removeItem('oui-oui-tacos-session');
-          setRole(null);
-        }
-      } catch (error) {
-        console.error("Failed to restore role:", error);
-        localStorage.removeItem('oui-oui-tacos-role');
-        localStorage.removeItem('oui-oui-tacos-session');
-        setRole(null);
       } finally {
-        setLoading(false);
+        if (activo) {
+          setLoading(false);
+        }
+      }
+    };
+    const alVolverInternet = () => {
+      if (pendiente) {
+        void restaurar();
       }
     };
 
-    loadRoleFromStorage();
-  }, []);
+    void restaurar();
+    window.addEventListener('online', alVolverInternet);
+    return () => {
+      activo = false;
+      clearTimeout(reloj);
+      window.removeEventListener('online', alVolverInternet);
+    };
+  }, [poner]);
 
   const login = useCallback(async (pin: string): Promise<Role> => {
     setLoading(true);
     try {
-      const userRole = await api.loginWithPin(pin);
-      if (!userRole) {
-        throw new Error('PIN invalide');
-      }
-
-      setRole(userRole);
-      localStorage.setItem('oui-oui-tacos-role', JSON.stringify(userRole));
-      localStorage.setItem('oui-oui-tacos-session', JSON.stringify({ roleId: userRole.id, authenticatedAt: Date.now() }));
-
-      return userRole;
+      const nuevo = await entrar(pin);
+      turno.current += 1;
+      setSinConexion(false);
+      poner(nuevo);
+      return nuevo;
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [poner]);
 
   const logout = useCallback(() => {
-    setRole(null);
-    localStorage.removeItem('oui-oui-tacos-role');
-    localStorage.removeItem('oui-oui-tacos-session');
-  }, []);
+    turno.current += 1;
+    setSinConexion(false);
+    poner(null);
+    void salir();
+  }, [poner]);
 
+  /** Vuelve a leer el rol. Si no hay conexión no cambia nada: nadie sale en pleno servicio por un corte. */
   const refreshRole = useCallback(async () => {
-    if (!role?.id) {
+    if (!rolActual.current) {
       return;
     }
-
+    const mio = turno.current;
     try {
-      const updatedRole = await api.getRoleById(role.id);
-      if (updatedRole) {
-        setRole(updatedRole);
-        localStorage.setItem('oui-oui-tacos-role', JSON.stringify(updatedRole));
-        localStorage.setItem('oui-oui-tacos-session', JSON.stringify({ roleId: updatedRole.id, authenticatedAt: Date.now() }));
-      } else {
-        logout();
+      const actual = await leerRolPropio();
+      if (mio === turno.current) {
+        poner(actual);
       }
     } catch (error) {
-      console.error('Failed to refresh role:', error);
+      console.warn('No se pudo volver a leer el rol.', error);
     }
-  }, [logout, role?.id]);
+  }, [poner]);
+
+  /* Cada renovación (una por hora) relee los permisos; si la sesión termina, se vuelve al teclado. */
+  useEffect(
+    () =>
+      alCambiarSesion((cambio, rolId) => {
+        // «abierta» llega también cada vez que la pantalla vuelve al frente: solo importa si es otro rol.
+        if (cambio !== 'abierta' || rolId !== rolActual.current?.id) {
+          void refreshRole();
+        }
+      }),
+    [refreshRole],
+  );
 
   return (
-    <AuthContext.Provider value={{ role, loading, login, logout, refreshRole }}>
+    <AuthContext.Provider value={{ role, loading, sinConexion, login, logout, refreshRole }}>
       {children}
     </AuthContext.Provider>
   );

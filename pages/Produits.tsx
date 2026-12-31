@@ -638,7 +638,7 @@ const AddEditProductModal: React.FC<{ isOpen: boolean; onClose: () => void; onSu
         } catch (error) {
             console.error("Failed to save product", error);
             const message = error instanceof Error ? error.message : "Ocurrió un error desconocido.";
-            alert(`No se pudo cargar la imagen del producto: ${message}`);
+            alert(`No se pudo guardar el producto: ${message}`);
         } finally {
             setSubmitting(false);
         }
@@ -665,7 +665,7 @@ const AddEditProductModal: React.FC<{ isOpen: boolean; onClose: () => void; onSu
                             </div>
                             <label
                                 htmlFor="product-image-upload"
-                                className="cursor-pointer bg-white/70 py-2 px-3 border border-brand-border rounded-lg shadow-sm text-sm font-medium text-gray-700 hover:bg-white focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-primary text-center"
+                                className="relative cursor-pointer bg-white/70 py-2 px-3 border border-brand-border rounded-lg shadow-sm text-sm font-medium text-gray-700 hover:bg-white focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-primary text-center"
                             >
                                 <div className="flex items-center justify-center gap-2">
                                     <Upload size={16} />
@@ -858,7 +858,7 @@ const AddEditProductModal: React.FC<{ isOpen: boolean; onClose: () => void; onSu
                                                 className="inline-flex items-center gap-1 text-sm font-medium text-red-500 hover:text-red-600"
                                             >
                                                 <Trash2 size={16} />
-                                                Supprimer
+                                                Eliminar
                                             </button>
                                         </div>
                                         <div className="space-y-3">
@@ -1110,6 +1110,7 @@ const DeleteProductModal: React.FC<{ isOpen: boolean; onClose: () => void; onSuc
             onClose();
         } catch (error) {
             console.error("Failed to delete product", error);
+            alert('No se pudo eliminar el producto. Revisa la conexión e inténtalo de nuevo.');
         } finally {
             setSubmitting(false);
         }

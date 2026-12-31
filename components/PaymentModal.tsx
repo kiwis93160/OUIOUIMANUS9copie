@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Order } from '../types';
 import Modal from './Modal';
 import { Upload } from 'lucide-react';
 import { formatCurrencyCOP } from '../utils/formatIntegerAmount';
+import { numeroPedido } from '../utils/numeroPedido';
 
 interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: Order;
+  /** Si falla, debe lanzar el error: la ventana queda abierta y lo muestra. */
   onFinalize: (paymentMethod: Order['payment_method'], receiptFile?: File | null) => Promise<void>;
 }
 
@@ -17,17 +19,41 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ isOpen, onClose, order, onF
   const [receiptError, setReceiptError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Un segundo toque puede llegar antes de que el botón se desactive.
+  const submittingRef = useRef(false);
+  const [openingTotal, setOpeningTotal] = useState(order.total);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSubmitError(null);
+    setOpeningTotal(order.total);
+    // Solo al abrir: después, un total distinto quiere decir que otra tableta cambió la cuenta.
+  }, [isOpen]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!paymentMethod) return;
+    if (!paymentMethod || submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
-    await onFinalize(paymentMethod, receiptFile);
-    setIsSubmitting(false);
-    onClose();
+    setSubmitError(null);
+    try {
+      await onFinalize(paymentMethod, receiptFile);
+      onClose();
+    } catch (error) {
+      setSubmitError(error instanceof Error && error.message ? error.message : 'No se pudo cobrar. Inténtalo de nuevo.');
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleClose = () => {
+    if (!submittingRef.current) onClose();
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={`Finalizar el pedido #${order.id.slice(-4)}`}>
+    <Modal isOpen={isOpen} onClose={handleClose} title={`Finalizar el pedido ${numeroPedido(order)}`}>
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="text-center">
           <p className="text-gray-600">Total a pagar</p>
@@ -75,8 +101,20 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ isOpen, onClose, order, onF
           </div>
         )}
 
+        {!submitError && !isSubmitting && order.total !== openingTotal && (
+          <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+            La cuenta cambió: ahora son {formatCurrencyCOP(order.total)}.
+          </p>
+        )}
+
+        {submitError && (
+          <p role="alert" className="whitespace-pre-line rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+            {submitError}
+          </p>
+        )}
+
         <div className="pt-4 flex flex-col sm:flex-row gap-3">
-          <button type="button" onClick={onClose} className="w-full ui-btn-secondary py-3">
+          <button type="button" onClick={handleClose} disabled={isSubmitting} className="w-full ui-btn-secondary py-3 disabled:opacity-60">
             Cancelar
           </button>
           <button type="submit" disabled={isSubmitting} className="w-full ui-btn-success py-3 disabled:opacity-60">

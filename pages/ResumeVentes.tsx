@@ -15,6 +15,7 @@ import {
     BarChart3,
 } from 'lucide-react';
 import { formatCurrencyCOP } from '../utils/formatIntegerAmount';
+import { resolveDeliveryRevenue } from '../utils/orderTotals';
 
 const decimalFormatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
 const integerFormatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
@@ -47,11 +48,11 @@ type OrderAggregate = {
 };
 
 const paymentMethodLabels: Record<Filters['paymentMethod'] | Order['payment_method'] | 'unknown', string> = {
-    all: 'Toutes',
+    all: 'Todos',
     efectivo: 'Efectivo',
     transferencia: 'Transferencia',
     tarjeta: 'Tarjeta',
-    unknown: 'Non spécifié',
+    unknown: 'Sin especificar',
 };
 
 const orderTypeLabels: Record<Order['type'], string> = {
@@ -78,7 +79,7 @@ const ResumeVentes: React.FC = () => {
     });
 
     const fetchData = useCallback(async () => {
-        setLoading(true);
+        // Al actualizar se conserva la pantalla: solo la primera carga muestra «Cargando».
         try {
             const [ordersData, salesData, productsData, categoriesData] = await Promise.all([
                 api.getFinalizedOrders(),
@@ -94,7 +95,7 @@ const ResumeVentes: React.FC = () => {
             setError(null);
         } catch (err) {
             console.error('Failed to fetch sales summary', err);
-            setError('Impossible de charger les données de ventes. Veuillez réessayer.');
+            setError('No se pudieron cargar los datos de ventas. Inténtalo de nuevo.');
         } finally {
             setLoading(false);
         }
@@ -207,7 +208,7 @@ const ResumeVentes: React.FC = () => {
                 existing.paymentMethod = sale.paymentMethod;
             }
 
-            const itemIndex = existing.items.findIndex(item => item.productId === sale.productId);
+            const itemIndex = existing.items.findIndex(item => item.productId === sale.productId && (item.productId || item.productName === sale.productName));
             if (itemIndex > -1) {
                 existing.items[itemIndex] = {
                     ...existing.items[itemIndex],
@@ -240,8 +241,16 @@ const ResumeVentes: React.FC = () => {
             .sort((a, b) => b.date_creation - a.date_creation);
     }, [orders, orderAggregates]);
 
+    // El domicilio es del pedido, no de un producto: no cuenta si se filtra por producto o categoría.
+    const deliveryByOrder = useMemo(() => {
+        const showsWholeOrders = !filters.categoryId && !filters.productId;
+        return new Map(filteredOrders.map(order => [order.id, showsWholeOrders ? resolveDeliveryRevenue(order) : 0]));
+    }, [filteredOrders, filters.categoryId, filters.productId]);
+
     const totals = useMemo(() => {
-        const totalRevenue = filteredSales.reduce((sum, sale) => sum + (sale.totalPrice ?? 0), 0);
+        const productRevenue = filteredSales.reduce((sum, sale) => sum + (sale.totalPrice ?? 0), 0);
+        const deliveryRevenue = Array.from(deliveryByOrder.values()).reduce((sum, value) => sum + value, 0);
+        const totalRevenue = productRevenue + deliveryRevenue;
         const totalCost = filteredSales.reduce((sum, sale) => sum + (sale.totalCost ?? 0), 0);
         const totalProfit = filteredSales.reduce((sum, sale) => sum + (sale.profit ?? 0), 0);
         const totalQuantity = filteredSales.reduce((sum, sale) => sum + (sale.quantity ?? 0), 0);
@@ -249,15 +258,16 @@ const ResumeVentes: React.FC = () => {
 
         return {
             totalRevenue,
+            deliveryRevenue,
             totalCost,
             totalProfit,
             totalQuantity,
             orderCount,
             averageOrderValue: orderCount > 0 ? totalRevenue / orderCount : 0,
             averageItemsPerOrder: orderCount > 0 ? totalQuantity / orderCount : 0,
-            profitMargin: totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0,
+            profitMargin: productRevenue > 0 ? (totalProfit / productRevenue) * 100 : 0,
         };
-    }, [filteredSales, filteredOrders]);
+    }, [filteredSales, filteredOrders, deliveryByOrder]);
 
     const salesByProduct = useMemo(() => {
         const productMap = new Map<string, {
@@ -270,7 +280,7 @@ const ResumeVentes: React.FC = () => {
         }>();
 
         filteredSales.forEach((sale) => {
-            const key = sale.productId;
+            const key = sale.productId || sale.productName; // plato borrado del menú: por su nombre
             const existing = productMap.get(key);
             if (!existing) {
                 productMap.set(key, {
@@ -318,8 +328,13 @@ const ResumeVentes: React.FC = () => {
             existing.profit += sale.profit ?? 0;
         });
 
-        return Array.from(categoryMap.values()).sort((a, b) => b.revenue - a.revenue);
-    }, [filteredSales]);
+        const rows = Array.from(categoryMap.values()).sort((a, b) => b.revenue - a.revenue);
+        if (totals.deliveryRevenue > 0) {
+            const deliveries = Array.from(deliveryByOrder.values()).filter(value => value > 0).length;
+            rows.push({ categoryName: 'Domicilios', quantity: deliveries, revenue: totals.deliveryRevenue, profit: 0 });
+        }
+        return rows;
+    }, [filteredSales, deliveryByOrder, totals.deliveryRevenue]);
 
     const paymentBreakdown = useMemo(() => {
         const map = new Map<string, { revenue: number; profit: number; orders: Set<string> }>();
@@ -341,6 +356,13 @@ const ResumeVentes: React.FC = () => {
             existing.orders.add(sale.orderId);
         });
 
+        filteredOrders.forEach((order) => {
+            const row = map.get(orderAggregates.get(order.id)?.paymentMethod ?? 'unknown');
+            if (row) {
+                row.revenue += deliveryByOrder.get(order.id) ?? 0;
+            }
+        });
+
         return Array.from(map.entries()).map(([method, data]) => ({
             method,
             label: paymentMethodLabels[method as keyof typeof paymentMethodLabels] ?? paymentMethodLabels.unknown,
@@ -348,7 +370,7 @@ const ResumeVentes: React.FC = () => {
             profit: data.profit,
             orders: data.orders.size,
         })).sort((a, b) => b.revenue - a.revenue);
-    }, [filteredSales]);
+    }, [filteredSales, filteredOrders, orderAggregates, deliveryByOrder]);
 
     const categoryOptions = useMemo(() => {
         return [...categories].sort((a, b) => a.nom.localeCompare(b.nom, 'es'));
@@ -436,14 +458,16 @@ const ResumeVentes: React.FC = () => {
             'Método de pago',
         ];
 
+        const labelCustomer = (order?: Order) => (order
+            ? order.type === 'sur_place'
+                ? (order.table_nom || 'N/A')
+                : (order.client_name || order.client_address || 'N/A')
+            : 'N/A');
+
         const rows = filteredSales.map((sale) => {
             const order = orderMap.get(sale.orderId);
             const orderTypeLabel = order ? orderTypeLabels[order.type] : 'N/A';
-            const customerLabel = order
-                ? order.type === 'sur_place'
-                    ? (order.table_nom || 'N/A')
-                    : (order.client_name || order.client_address || 'N/A')
-                : 'N/A';
+            const customerLabel = labelCustomer(order);
 
             return [
                 new Date(sale.saleDate).toLocaleString('es-CO'),
@@ -461,12 +485,32 @@ const ResumeVentes: React.FC = () => {
             ].join(',');
         });
 
-        const csvString = [headers.join(','), ...rows].join('\n');
+        const deliveryRows = filteredOrders
+            .filter(order => (deliveryByOrder.get(order.id) ?? 0) > 0)
+            .map((order) => {
+                const amount = formatCurrencyCOP(deliveryByOrder.get(order.id) ?? 0);
+                return [
+                    new Date(order.date_servido ?? order.date_creation).toLocaleString('es-CO'),
+                    order.id,
+                    orderTypeLabels[order.type],
+                    `"${labelCustomer(order)}"`,
+                    '"Domicilio"',
+                    'Domicilios',
+                    1,
+                    amount,
+                    amount,
+                    formatCurrencyCOP(0),
+                    formatCurrencyCOP(0),
+                    paymentMethodLabels[orderAggregates.get(order.id)?.paymentMethod ?? 'unknown'] ?? paymentMethodLabels.unknown,
+                ].join(',');
+            });
+
+        const csvString = [headers.join(','), ...rows, ...deliveryRows].join('\n');
         const blob = new Blob([`\uFEFF${csvString}`], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `resume_ventes_${new Date().toISOString().slice(0, 10)}.csv`;
+        link.download = `resumen_ventas_${new Date().toISOString().slice(0, 10)}.csv`;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -474,7 +518,7 @@ const ResumeVentes: React.FC = () => {
     };
 
     if (loading) {
-        return <div className="text-gray-800">Chargement du résumé des ventes...</div>;
+        return <div className="text-gray-800">Cargando el resumen de ventas...</div>;
     }
 
     return (
@@ -503,7 +547,7 @@ const ResumeVentes: React.FC = () => {
                             className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-green-700"
                         >
                             <Download size={16} />
-                            Export CSV
+                            Exportar CSV
                         </button>
                     </div>
                 </div>
@@ -604,7 +648,11 @@ const ResumeVentes: React.FC = () => {
                                 <TrendingUp size={20} />
                             </div>
                         </div>
-                        <p className="mt-3 text-xs text-gray-500">Basado en los artículos que coinciden con los filtros aplicados.</p>
+                        <p className="mt-3 text-xs text-gray-500">
+                            {totals.deliveryRevenue > 0
+                                ? `Platos: ${formatCurrencyCOP(totals.totalRevenue - totals.deliveryRevenue)}. Domicilios: ${formatCurrencyCOP(totals.deliveryRevenue)}.`
+                                : 'Basado en los artículos que coinciden con los filtros aplicados.'}
+                        </p>
                     </div>
                     <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
                         <div className="flex items-center justify-between">
@@ -616,7 +664,7 @@ const ResumeVentes: React.FC = () => {
                                 <PiggyBank size={20} />
                             </div>
                         </div>
-                        <p className="mt-3 text-xs text-gray-500">Margen promedio: {formatDecimal(totals.profitMargin)}%</p>
+                        <p className="mt-3 text-xs text-gray-500">Margen promedio{totals.deliveryRevenue > 0 ? ' de los platos' : ''}: {formatDecimal(totals.profitMargin)}%</p>
                     </div>
                     <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
                         <div className="flex items-center justify-between">
@@ -740,7 +788,7 @@ const ResumeVentes: React.FC = () => {
                                 </tr>
                             ) : (
                                 salesByProduct.map((product) => (
-                                    <tr key={product.productId} className="border-b last:border-b-0">
+                                    <tr key={product.productId || product.productName} className="border-b last:border-b-0">
                                         <td className="p-2 text-sm font-medium text-gray-800">{product.productName}</td>
                                         <td className="p-2 text-sm text-gray-700">{product.categoryName || 'Sin categoría'}</td>
                                         <td className="p-2 text-right text-sm text-gray-700">{formatInteger(product.quantity)}</td>
@@ -761,7 +809,7 @@ const ResumeVentes: React.FC = () => {
                         <thead className="border-b text-xs uppercase text-gray-500">
                             <tr>
                                 <th className="w-12 p-3"></th>
-                                <th className="p-3">Date</th>
+                                <th className="p-3">Fecha</th>
                                 <th className="p-3">Tipo</th>
                                 <th className="p-3">Mesa/Cliente</th>
                                 <th className="p-3 text-right">Artículos</th>
@@ -815,7 +863,7 @@ const ResumeVentes: React.FC = () => {
                                                 <td className="p-3">{typeBadge}</td>
                                                 <td className="p-3 text-sm font-semibold text-gray-900">{customerLabel}</td>
                                                 <td className="p-3 text-right text-sm text-gray-700">{formatInteger(aggregate.quantity)}</td>
-                                                <td className="p-3 text-right text-sm font-semibold text-gray-900">{formatCurrencyCOP(aggregate.revenue)}</td>
+                                                <td className="p-3 text-right text-sm font-semibold text-gray-900">{formatCurrencyCOP(aggregate.revenue + (deliveryByOrder.get(order.id) ?? 0))}</td>
                                                 <td className="p-3 text-right text-sm font-semibold text-emerald-600">{formatCurrencyCOP(aggregate.profit)}</td>
                                                 <td className="p-3 text-sm text-gray-700">{paymentLabel}</td>
                                             </tr>
@@ -837,7 +885,7 @@ const ResumeVentes: React.FC = () => {
                                                                     </thead>
                                                                     <tbody>
                                                                         {aggregate.items.map((item) => (
-                                                                            <tr key={item.productId} className="border-b last:border-b-0">
+                                                                            <tr key={item.productId || item.productName} className="border-b last:border-b-0">
                                                                                 <td className="p-2 text-sm font-medium text-gray-800">{item.productName}</td>
                                                                                 <td className="p-2 text-sm text-gray-700">{item.categoryName || 'Sin categoría'}</td>
                                                                                 <td className="p-2 text-right text-sm text-gray-700">{formatInteger(item.quantity)}</td>
@@ -845,6 +893,13 @@ const ResumeVentes: React.FC = () => {
                                                                                 <td className="p-2 text-right text-sm text-gray-700">{formatCurrencyCOP(item.profit)}</td>
                                                                             </tr>
                                                                         ))}
+                                                                        {(deliveryByOrder.get(order.id) ?? 0) > 0 && (
+                                                                            <tr>
+                                                                                <td className="p-2 text-sm font-medium text-gray-800" colSpan={3}>Domicilio</td>
+                                                                                <td className="p-2 text-right text-sm text-gray-700">{formatCurrencyCOP(deliveryByOrder.get(order.id) ?? 0)}</td>
+                                                                                <td className="p-2"></td>
+                                                                            </tr>
+                                                                        )}
                                                                     </tbody>
                                                                 </table>
                                                             </div>

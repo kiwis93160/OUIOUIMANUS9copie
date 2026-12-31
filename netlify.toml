@@ -2,7 +2,93 @@
   command = "npm run build"
   publish = "dist"
 
+[build.environment]
+  NODE_VERSION = "22"
+
+# Ancienne adresse de commande : la page client est désormais à la racine.
+[[redirects]]
+  from = "/commande-client"
+  to = "/"
+  status = 301
+  force = true
+
+# Application du personnel (app.html). Règles précises avant la règle générale.
+[[redirects]]
+  from = "/login"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/dashboard"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/ventes"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/commande/*"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/cocina"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/para-llevar"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/produits"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/ingredients"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/promotions"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/resume-ventes"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/site-customizer"
+  to = "/app.html"
+  status = 200
+
+# Tout le reste : page client.
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "SAMEORIGIN"
+
+# Fichiers construits par Vite : nom unique à chaque version.
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Images de la page client : noms fixes, donc une semaine.
+[[headers]]
+  for = "/cliente/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800, stale-while-revalidate=86400"

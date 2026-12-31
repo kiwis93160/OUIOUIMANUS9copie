@@ -11,7 +11,7 @@ interface DiscountDetailsProps {
 }
 
 /**
- * Composant pour afficher les détails de la réduction
+ * Muestra el detalle del descuento
  */
 const DiscountDetails: React.FC<DiscountDetailsProps> = ({
   subtotal,
@@ -24,13 +24,13 @@ const DiscountDetails: React.FC<DiscountDetailsProps> = ({
     return null;
   }
   
-  // Calculer le pourcentage de réduction
+  // Porcentaje descontado
   const discountPercentage = Math.round((discount / subtotal) * 100);
   
   return (
     <div className={`${className}`}>
       <div className="bg-green-50 border border-green-200 rounded-lg p-3 mb-3">
-        <h3 className="text-green-800 font-semibold mb-1">Économisez {formatCurrencyCOP(discount)} ({discountPercentage}%)</h3>
+        <h3 className="text-green-800 font-semibold mb-1">Ahorras {formatCurrencyCOP(discount)} ({discountPercentage}%)</h3>
         
         {promotion && (
           <p className="text-sm text-green-700 mb-2">
@@ -40,17 +40,17 @@ const DiscountDetails: React.FC<DiscountDetailsProps> = ({
         
         <div className="space-y-1 text-sm">
           <div className="flex justify-between">
-            <span className="text-gray-600">Sous-total:</span>
+            <span className="text-gray-600">Subtotal:</span>
             <span className="text-gray-800 font-medium">{formatCurrencyCOP(subtotal)}</span>
           </div>
           
           <div className="flex justify-between">
-            <span className="text-green-600">Réduction:</span>
+            <span className="text-green-600">Descuento:</span>
             <span className="text-green-600 font-medium">-{formatCurrencyCOP(discount)}</span>
           </div>
           
           <div className="flex justify-between pt-1 border-t border-green-200">
-            <span className="text-gray-800 font-medium">Nouveau total:</span>
+            <span className="text-gray-800 font-medium">Nuevo total:</span>
             <span className="text-gray-800 font-bold">{formatCurrencyCOP(total)}</span>
           </div>
         </div>

@@ -32,7 +32,7 @@ export const formatTableLabelForOrder = (name?: string | null): string => {
     if (/^table\b/i.test(formatted)) {
         const [, ...rest] = formatted.split(/\s+/);
         const suffix = rest.join(' ').trim();
-        return suffix ? `table ${suffix}` : 'table';
+        return suffix ? `mesa ${suffix}` : 'mesa';
     }
 
     return formatted;

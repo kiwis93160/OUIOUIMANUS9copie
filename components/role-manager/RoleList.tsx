@@ -58,7 +58,6 @@ const RoleList: React.FC<RoleListProps> = ({
                 >
                   <div className="space-y-1">
                     <p className="font-semibold text-gray-900">{role.name}</p>
-                    <p className="text-xs font-medium text-gray-900">PIN: {role.pin ?? '—'}</p>
                     {role.homePage && (
                       <p className="text-xs font-medium text-gray-900">Inicio: {getPermissionLabel(role.homePage)}</p>
                     )}

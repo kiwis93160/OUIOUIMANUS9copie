@@ -1,746 +1,481 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { 
-  Promotion, 
-  PromotionType, 
-  PromotionStatus,
-  PromotionConditions,
-  PromotionDiscount,
-  PromotionVisuals
-} from '../../types';
+import type { Promotion } from '../../types/promotions';
 import { createPromotion, updatePromotion } from '../../services/promotionsApi';
+import { formatCurrencyCOP } from '../../utils/formatIntegerAmount';
+import {
+  Catalog,
+  DAY_NAMES,
+  PromotionForm,
+  TYPE_OPTIONS,
+  WEEK,
+  buildRow,
+  describeRow,
+  emptyForm,
+  exampleFor,
+  formFromPromotion,
+  hasNoValue,
+  normalizeCode,
+  validateForm,
+} from './promotionForm';
 
 interface PromotionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: () => void;
   promotion?: Promotion;
+  /** Las demás promociones, para no repetir un código. */
+  others?: Promotion[];
+  catalog: Catalog | null;
+  catalogError?: string | null;
+  onRetryCatalog?: () => void;
 }
 
-const typeOptions: { value: PromotionType; label: string }[] = [
-  { value: 'percentage', label: 'Pourcentage' },
-  { value: 'fixed_amount', label: 'Montant fixe' },
-  { value: 'promo_code', label: 'Code promo' },
-  { value: 'buy_x_get_y', label: '2x1 / Achetez X, obtenez Y' },
-  { value: 'free_product', label: 'Produit gratuit' },
-  { value: 'free_shipping', label: 'Livraison gratuite' },
-  { value: 'combo', label: 'Combo' },
-  { value: 'threshold', label: 'Palier' },
-  { value: 'happy_hour', label: 'Happy hour' }
+type Tab = 'main' | 'options' | 'visuals';
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'main', label: 'Lo principal' },
+  { id: 'options', label: 'Más opciones' },
+  { id: 'visuals', label: 'Cómo se ve' },
 ];
 
-const statusOptions: { value: PromotionStatus; label: string }[] = [
-  { value: 'active', label: 'Active' },
-  { value: 'inactive', label: 'Inactive' },
-  { value: 'scheduled', label: 'Programmée' },
-  { value: 'expired', label: 'Expirée' }
-];
+const CARD = 'space-y-4 rounded-2xl border border-slate-200 bg-white/90 p-4 shadow-lg ring-1 ring-slate-100 sm:p-5';
+const LABEL = 'block text-xs font-semibold uppercase tracking-wide text-black';
+const CHIP = 'inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm text-black shadow-sm';
+const chip = (checked: boolean) => `${CHIP} ${checked ? 'border-brand-primary bg-brand-primary/10 font-semibold' : 'border-slate-200 bg-white/80 hover:border-brand-primary'}`;
+const HINT = 'text-xs text-slate-600';
 
-const PromotionModal: React.FC<PromotionModalProps> = ({ isOpen, onClose, onSave, promotion }) => {
-  const [name, setName] = useState('');
-  const [type, setType] = useState<PromotionType>('percentage');
-  const [status, setStatus] = useState<PromotionStatus>('active');
-  const [priority, setPriority] = useState(0);
-  const [conditions, setConditions] = useState<PromotionConditions>({});
-  const [discount, setDiscount] = useState<PromotionDiscount>({
-    type: 'percentage',
-    value: 0,
-    applies_to: 'total'
-  });
-  const [visuals, setVisuals] = useState<PromotionVisuals>({});
-  
+const toggle = <T,>(items: T[], item: T): T[] => (items.includes(item) ? items.filter(x => x !== item) : [...items, item]);
+
+const Check: React.FC<{ checked: boolean; onChange: () => void; children: React.ReactNode }> = ({ checked, onChange, children }) => (
+  <label className={chip(checked)}>
+    <input type="checkbox" checked={checked} onChange={onChange} className="h-4 w-4 shrink-0 rounded border-slate-300" />
+    <span>{children}</span>
+  </label>
+);
+
+const Field: React.FC<{ id: string; label: string; hint?: string; children: React.ReactNode }> = ({ id, label, hint, children }) => (
+  <div className="space-y-1.5">
+    <label htmlFor={id} className={LABEL}>{label}</label>
+    {children}
+    {hint && <p className={HINT}>{hint}</p>}
+  </div>
+);
+
+const PromotionModal: React.FC<PromotionModalProps> = ({
+  isOpen, onClose, onSave, promotion, others = [], catalog, catalogError, onRetryCatalog,
+}) => {
+  const [form, setForm] = useState<PromotionForm>(() => (promotion ? formFromPromotion(promotion) : emptyForm()));
+  const [tab, setTab] = useState<Tab>('main');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'conditions' | 'periodo' | 'discount' | 'visuals'>('general');
-  const formatDateTimeLocal = (value?: string) =>
-    value ? new Date(value).toISOString().slice(0, 16) : '';
 
-  // Initialiser le formulaire avec les valeurs de la promotion existante
-  useEffect(() => {
-    if (promotion) {
-      setName(promotion.name);
-      setType(promotion.type);
-      setStatus(promotion.status);
-      setPriority(promotion.priority);
-      setConditions(promotion.conditions);
-      setDiscount(promotion.discount);
-      setVisuals(promotion.visuals || {});
-    }
-  }, [promotion]);
+  if (!isOpen) return null;
+
+  const set = <K extends keyof PromotionForm>(key: K, value: PromotionForm[K]) => {
+    setError(null);
+    setForm(current => ({ ...current, [key]: value }));
+  };
+  const setVisual = (key: string, value: string) => set('visuals', { ...form.visuals, [key]: value });
+  const visual = (key: string) => String(form.visuals[key] ?? '');
+
+  const { type } = form;
+  const kind = type === 'percentage' || type === 'fixed_amount' ? type : form.kind;
+  const lockedKind = type === 'percentage' || type === 'fixed_amount';
+  const noValue = hasNoValue(type);
+  const isCombo = type === 'combo';
+
+  const row = buildRow(form, catalog ?? undefined);
+  const problem = validateForm(form, others, promotion?.id);
+  const summary = problem ? '' : describeRow(row, catalog ?? undefined);
+  const example = problem || !catalog ? null : exampleFor(row, catalog);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    if (problem) {
+      setError(problem);
+      return;
+    }
     setLoading(true);
     setError(null);
-
-    // Validation de la valeur de réduction
-    if (type !== 'free_shipping' && (!discount.value || discount.value <= 0)) {
-      setError('La valeur de la réduction doit être supérieure à 0');
-      setLoading(false);
-      setActiveTab('discount');
-      return;
-    }
-
-    // Validation du nom
-    if (!name || name.trim() === '') {
-      setError('Le nom de la promotion est obligatoire');
-      setLoading(false);
-      setActiveTab('general');
-      return;
-    }
-
     try {
-      if (promotion) {
-        // Mise à jour d'une promotion existante
-        await updatePromotion(promotion.id, {
-          name,
-          type,
-          status,
-          priority,
-          conditions,
-          discount,
-          visuals
-        });
-      } else {
-        // Création d'une nouvelle promotion
-        await createPromotion({
-          name,
-          type,
-          status,
-          priority,
-          conditions,
-          discount,
-          visuals
-        });
-      }
+      if (promotion) await updatePromotion(promotion.id, row);
+      else await createPromotion(row);
       onSave();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Une erreur est survenue');
+      setError(err instanceof Error ? err.message : 'No se pudo guardar la promoción.');
     } finally {
       setLoading(false);
     }
   };
 
-  if (!isOpen) return null;
+  const picker = (withCategories: boolean, withProducts: boolean, title: string) => {
+    if (catalogError) {
+      return (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-black">
+          {catalogError}{' '}
+          <button type="button" className="font-semibold underline" onClick={onRetryCatalog}>Reintentar</button>
+        </div>
+      );
+    }
+    if (!catalog) return <p className="text-sm text-black">Cargando la carta...</p>;
+    if (!catalog.products.length) return <p className="text-sm text-black">No hay productos en la carta todavía.</p>;
+    const groups = [...catalog.categories, { id: '', name: 'Sin categoría' }]
+      .map(c => ({ ...c, products: catalog.products.filter(p => (p.categoryId ?? '') === c.id) }))
+      .filter(g => g.products.length);
+    return (
+      <fieldset className="space-y-3">
+        <legend className={LABEL}>{title}</legend>
+        {withCategories && (
+          <div className="space-y-2 pt-2">
+            {withProducts && <p className={HINT}>Una categoría entera:</p>}
+            <div className="flex flex-wrap gap-2">
+              {catalog.categories.map(c => (
+                <Check key={c.id} checked={form.categoryIds.includes(c.id)} onChange={() => set('categoryIds', toggle(form.categoryIds, c.id))}>
+                  {c.name}
+                </Check>
+              ))}
+            </div>
+          </div>
+        )}
+        {withProducts && (
+          <details className="pt-1" open={!withCategories || form.productIds.length > 0}>
+            <summary className="cursor-pointer text-sm font-semibold text-black">
+              {withCategories ? 'O productos sueltos' : 'Productos'}
+              {form.productIds.length > 0 ? ` (${form.productIds.length} elegidos)` : ''}
+            </summary>
+            <div className="mt-2 max-h-56 space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
+              {groups.map(g => (
+                <div key={g.id || 'otros'} className="space-y-1.5">
+                  <p className={HINT}>{g.name}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {g.products.map(p => (
+                      <Check key={p.id} checked={form.productIds.includes(p.id)} onChange={() => set('productIds', toggle(form.productIds, p.id))}>
+                        {p.name} · {formatCurrencyCOP(p.price)}{p.available ? '' : ' (agotado)'}
+                      </Check>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </fieldset>
+    );
+  };
 
-  return (
+  const amount = (id: string, label: string, key: 'min' | 'max' | 'cap', hint?: string) => (
+    <Field id={id} label={label} hint={hint}>
+      <input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min="0"
+        step="1000"
+        value={form[key]}
+        onChange={e => set(key, e.target.value)}
+        className="ui-input"
+        placeholder="Sin límite"
+      />
+    </Field>
+  );
+
+  // Fuera de la página: dentro, la cabecera de la aplicación tapa la ventana en el teléfono.
+  return createPortal(
     <div className="promotion-modal fixed inset-0 z-50 flex items-start justify-center bg-slate-950/80 px-3 py-6 text-black backdrop-blur-sm sm:items-center">
-      <div className="promotion-modal__content flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-slate-50 text-black shadow-2xl ring-1 ring-slate-100 max-h-[90vh] sm:max-w-4xl sm:max-h-[90vh] lg:max-h-[85vh] lg:max-w-5xl">
-        <div className="flex flex-col gap-3 border-b border-slate-200/80 bg-white/90 px-6 py-4 text-black sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-xl font-semibold leading-snug sm:text-2xl">
-            {promotion ? 'Modifier la promotion' : 'Nouvelle promotion'}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="promotion-modal-title"
+        className="promotion-modal__content flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-slate-50 text-black shadow-2xl ring-1 ring-slate-100 max-h-[90vh] sm:max-w-4xl lg:max-h-[88vh]"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 py-3 sm:px-6">
+          <h2 id="promotion-modal-title" className="text-xl font-semibold leading-snug sm:text-2xl">
+            {promotion ? 'Editar promoción' : 'Nueva promoción'}
           </h2>
           <button
+            type="button"
             onClick={onClose}
             className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-transparent text-black transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary"
-            aria-label="Fermer la fenêtre de promotion"
+            aria-label="Cerrar la ventana de promoción"
           >
             <X size={22} />
           </button>
         </div>
 
-        {error && (
-          <div className="mx-6 mt-4 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm font-medium text-black shadow-sm">
-            {error}
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2 border-b border-slate-200/80 bg-slate-100/70 px-4 py-3 sm:px-6">
-          <button
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary ${
-              activeTab === 'general'
-                ? 'border border-brand-primary bg-brand-primary/10 text-black shadow'
-                : 'border border-transparent text-black hover:bg-slate-100'
-            }`}
-            onClick={() => setActiveTab('general')}
-          >
-            Général
-          </button>
-          <button
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary ${
-              activeTab === 'conditions'
-                ? 'border border-brand-primary bg-brand-primary/10 text-black shadow'
-                : 'border border-transparent text-black hover:bg-slate-100'
-            }`}
-            onClick={() => setActiveTab('conditions')}
-          >
-            Conditions
-          </button>
-          <button
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary ${
-              activeTab === 'periodo'
-                ? 'border border-brand-primary bg-brand-primary/10 text-black shadow'
-                : 'border border-transparent text-black hover:bg-slate-100'
-            }`}
-            onClick={() => setActiveTab('periodo')}
-          >
-            Periodo
-          </button>
-          <button
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary ${
-              activeTab === 'discount'
-                ? 'border border-brand-primary bg-brand-primary/10 text-black shadow'
-                : 'border border-transparent text-black hover:bg-slate-100'
-            }`}
-            onClick={() => setActiveTab('discount')}
-          >
-            Réduction
-          </button>
-          <button
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary ${
-              activeTab === 'visuals'
-                ? 'border border-brand-primary bg-brand-primary/10 text-black shadow'
-                : 'border border-transparent text-black hover:bg-slate-100'
-            }`}
-            onClick={() => setActiveTab('visuals')}
-          >
-            Affichage
-          </button>
+        <div className="flex flex-wrap gap-2 border-b border-slate-200/80 bg-slate-100/70 px-4 py-2 sm:px-6">
+          {TABS.map(t => (
+            <button
+              key={t.id}
+              type="button"
+              className={`rounded-full px-3 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary sm:px-4 ${
+                tab === t.id ? 'border border-brand-primary bg-brand-primary/10 text-black shadow' : 'border border-transparent text-black hover:bg-slate-100'
+              }`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 py-4 text-black sm:px-6">
-          {activeTab === 'general' && (
-            <div className="space-y-4">
-              <div className="space-y-4 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                <div>
-                  <label htmlFor="name" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                    Nom de la promotion
-                  </label>
-                  <input
-                    type="text"
-                    id="name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="ui-input mt-2"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="type" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Type de promotion
-                    </label>
-                    <select
-                      id="type"
-                      value={type}
-                      onChange={(e) => setType(e.target.value as PromotionType)}
-                      className="ui-input mt-2"
-                      required
-                    >
-                      {typeOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="status" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Statut
-                    </label>
-                    <select
-                      id="status"
-                      value={status}
-                      onChange={(e) => setStatus(e.target.value as PromotionStatus)}
-                      className="ui-input mt-2"
-                      required
-                    >
-                      {statusOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="priority" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                    Priorité
-                  </label>
-                  <input
-                    type="number"
-                    id="priority"
-                    value={priority}
-                    onChange={(e) => setPriority(parseInt(e.target.value) || 0)}
-                    className="ui-input mt-2"
-                    min="0"
-                    max="100"
-                  />
-                  <p className="mt-2 text-xs text-black">
-                    Plus la valeur est élevée, plus la promotion est prioritaire.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'conditions' && (
-            <div className="space-y-4">
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                  {type === 'promo_code' && (
-                    <div className="space-y-2">
-                      <label htmlFor="promo_code" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Code promo
-                      </label>
-                      <input
-                        type="text"
-                        id="promo_code"
-                        value={conditions.promo_code || ''}
-                        onChange={(e) => setConditions({ ...conditions, promo_code: e.target.value })}
-                        className="ui-input"
-                        required={type === 'promo_code'}
-                      />
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label htmlFor="min_order_amount" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Montant minimum de commande
-                      </label>
-                      <input
-                        type="number"
-                        id="min_order_amount"
-                        value={conditions.min_order_amount || ''}
-                        onChange={(e) => setConditions({ ...conditions, min_order_amount: parseFloat(e.target.value) || undefined })}
-                        className="ui-input"
-                        min="0"
-                        step="0.01"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label htmlFor="max_order_amount" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Montant maximum de commande
-                      </label>
-                      <input
-                        type="number"
-                        id="max_order_amount"
-                        value={conditions.max_order_amount || ''}
-                        onChange={(e) => setConditions({ ...conditions, max_order_amount: parseFloat(e.target.value) || undefined })}
-                        className="ui-input"
-                        min="0"
-                        step="0.01"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label htmlFor="max_uses" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Nombre maximum d'utilisations
-                      </label>
-                      <input
-                        type="number"
-                        id="max_uses"
-                        value={conditions.max_uses_total || ''}
-                        onChange={(e) => setConditions({ ...conditions, max_uses_total: parseInt(e.target.value) || undefined })}
-                        className="ui-input"
-                        min="0"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label htmlFor="max_uses_per_customer" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Maximum par client
-                      </label>
-                      <input
-                        type="number"
-                        id="max_uses_per_customer"
-                        value={conditions.max_uses_per_customer || ''}
-                        onChange={(e) => setConditions({ ...conditions, max_uses_per_customer: parseInt(e.target.value) || undefined })}
-                        className="ui-input"
-                        min="0"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white/80 px-4 py-3 shadow-sm">
-                    <input
-                      type="checkbox"
-                      id="first_order_only"
-                      checked={conditions.first_order_only || false}
-                      onChange={(e) => setConditions({ ...conditions, first_order_only: e.target.checked })}
-                      className="h-4 w-4 rounded border-slate-300 text-black focus:ring-black"
-                    />
-                    <label htmlFor="first_order_only" className="text-sm font-medium text-black">
-                      Uniquement pour la première commande
-                    </label>
-                  </div>
-                </div>
-
-                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                  {type === 'buy_x_get_y' && (
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <label htmlFor="buy_quantity" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                          Quantité à acheter
-                        </label>
-                        <input
-                          type="number"
-                          id="buy_quantity"
-                          value={conditions.buy_quantity || ''}
-                          onChange={(e) => setConditions({ ...conditions, buy_quantity: parseInt(e.target.value) || undefined })}
-                          className="ui-input"
-                          min="1"
-                          required={type === 'buy_x_get_y'}
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <label htmlFor="get_quantity" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                          Quantité offerte
-                        </label>
-                        <input
-                          type="number"
-                          id="get_quantity"
-                          value={conditions.get_quantity || ''}
-                          onChange={(e) => setConditions({ ...conditions, get_quantity: parseInt(e.target.value) || undefined })}
-                          className="ui-input"
-                          min="1"
-                          required={type === 'buy_x_get_y'}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="rounded-xl border border-dashed border-slate-200 bg-white/60 px-4 py-3 text-sm text-black">
-                    Ajoutez des conditions spécifiques pour ajuster la promotion sans multiplier les onglets.
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'periodo' && (
-            <div className="space-y-4">
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="space-y-6 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label htmlFor="start_date" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Date de début
-                      </label>
-                      <input
-                        type="datetime-local"
-                        id="start_date"
-                        value={formatDateTimeLocal(conditions.start_date)}
-                        onChange={(e) =>
-                          setConditions({
-                            ...conditions,
-                            start_date: e.target.value ? new Date(e.target.value).toISOString() : undefined
-                          })
-                        }
-                        className="ui-input"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label htmlFor="end_date" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Date de fin
-                      </label>
-                      <input
-                        type="datetime-local"
-                        id="end_date"
-                        value={formatDateTimeLocal(conditions.end_date)}
-                        onChange={(e) =>
-                          setConditions({
-                            ...conditions,
-                            end_date: e.target.value ? new Date(e.target.value).toISOString() : undefined
-                          })
-                        }
-                        className="ui-input"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label htmlFor="hours_start" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Heure de début
-                      </label>
-                      <input
-                        type="time"
-                        id="hours_start"
-                        value={conditions.hours_of_day?.start || ''}
-                        onChange={(e) =>
-                          setConditions({
-                            ...conditions,
-                            hours_of_day: {
-                              ...(conditions.hours_of_day || {}),
-                              start: e.target.value
-                            }
-                          })
-                        }
-                        className="ui-input"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label htmlFor="hours_end" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                        Heure de fin
-                      </label>
-                      <input
-                        type="time"
-                        id="hours_end"
-                        value={conditions.hours_of_day?.end || ''}
-                        onChange={(e) =>
-                          setConditions({
-                            ...conditions,
-                            hours_of_day: {
-                              ...(conditions.hours_of_day || {}),
-                              end: e.target.value
-                            }
-                          })
-                        }
-                        className="ui-input"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wide text-black">Jours de la semaine</label>
-                    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'].map((day, index) => (
-                        <label
-                          key={index}
-                          className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-sm text-black shadow-sm hover:border-brand-primary"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={conditions.days_of_week?.includes(index) || false}
-                            onChange={(e) => {
-                              const days = conditions.days_of_week || [];
-                              if (e.target.checked) {
-                                setConditions({ ...conditions, days_of_week: [...days, index] });
-                              } else {
-                                setConditions({ ...conditions, days_of_week: days.filter((d) => d !== index) });
-                              }
-                            }}
-                            className="h-4 w-4 rounded border-slate-300 text-black focus:ring-black"
-                          />
-                          <span className="truncate">{day}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-dashed border-slate-200 bg-white/60 px-4 py-3 text-sm text-black">
-                    Définissez précisément les périodes pour éviter de scroller dans les autres onglets.
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'discount' && (
-            <div className="space-y-4">
-              <div className="space-y-6 rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-lg ring-1 ring-slate-100">
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="discount_type" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Type de réduction
-                    </label>
-                    <select
-                      id="discount_type"
-                      value={discount.type}
-                      onChange={(e) => setDiscount({ ...discount, type: e.target.value as 'percentage' | 'fixed_amount' })}
-                      className="ui-input mt-2"
-                      required
-                    >
-                      <option value="percentage">Pourcentage</option>
-                      <option value="fixed_amount">Montant fixe</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="discount_value" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Valeur de la réduction
-                    </label>
-                    <div className="relative mt-2">
-                      <input
-                        type="number"
-                        id="discount_value"
-                        value={discount.value}
-                        onChange={(e) => setDiscount({ ...discount, value: parseFloat(e.target.value) || 0 })}
-                        className="ui-input pr-10"
-                        min="0"
-                        step={discount.type === 'percentage' ? '0.01' : '0.01'}
-                        required
-                      />
-                      <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm font-semibold text-black">
-                        {discount.type === 'percentage' ? '%' : '€'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {discount.type === 'percentage' && (
-                  <div>
-                    <label htmlFor="max_discount_amount" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Montant maximum de la réduction
-                    </label>
-                    <div className="relative mt-2">
-                      <input
-                        type="number"
-                        id="max_discount_amount"
-                        value={discount.max_discount_amount || ''}
-                        onChange={(e) => setDiscount({ ...discount, max_discount_amount: parseFloat(e.target.value) || undefined })}
-                        className="ui-input pr-10"
-                        min="0"
-                        step="0.01"
-                      />
-                      <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm font-semibold text-black">
-                        €
-                      </div>
-                    </div>
-                  </div>
+        <form id="promotion-form" noValidate onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-4 text-black sm:px-6">
+          {tab === 'main' && (
+            <>
+              <div className={CARD}>
+                <Field id="type" label="¿Qué promoción?">
+                  <select id="type" value={type} onChange={e => set('type', e.target.value as PromotionForm['type'])} className="ui-input">
+                    {isCombo && <option value="combo">Combo (ya no se usa)</option>}
+                    {TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </Field>
+                {isCombo && <p className="text-sm text-red-700">El sitio no aplica este tipo: los combos están en la carta. Elige otro tipo.</p>}
+                {form.keep.customer_groups !== undefined && (
+                  <p className="text-sm text-red-700">Tenía « grupos de clientes », que no existen. Si la guardas, valdrá para todos.</p>
                 )}
 
-                <div>
-                  <label htmlFor="applies_to" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                    Application de la réduction
-                  </label>
-                  <select
-                    id="applies_to"
-                    value={discount.applies_to}
-                    onChange={(e) => setDiscount({ ...discount, applies_to: e.target.value as 'total' | 'products' | 'shipping' })}
-                    className="ui-input mt-2"
-                    required
-                  >
-                    <option value="total">Total de la commande</option>
-                    <option value="products">Produits spécifiques</option>
-                    <option value="shipping">Frais de livraison</option>
-                  </select>
-                </div>
+                {type === 'promo_code' && (
+                  <Field id="promo_code" label="Código que escribe el cliente" hint="Se guarda en mayúsculas. Ejemplo: BIENVENIDO">
+                    <input
+                      id="promo_code"
+                      type="text"
+                      maxLength={40}
+                      autoCapitalize="characters"
+                      autoComplete="off"
+                      value={form.code}
+                      onChange={e => set('code', e.target.value.replace(/[a-z]/g, c => c.toUpperCase()))}
+                      onBlur={() => set('code', normalizeCode(form.code))}
+                      className="ui-input font-mono"
+                    />
+                  </Field>
+                )}
+
+                {type === 'buy_x_get_y' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field id="buy_quantity" label="Lleva">
+                        <input id="buy_quantity" type="number" inputMode="numeric" min="1" value={form.buy} onChange={e => set('buy', e.target.value)} className="ui-input" />
+                      </Field>
+                      <Field id="get_quantity" label="De esos, gratis">
+                        <input id="get_quantity" type="number" inputMode="numeric" min="1" value={form.get} onChange={e => set('get', e.target.value)} className="ui-input" />
+                      </Field>
+                    </div>
+                    <p className={HINT}>2 y 1 = 2x1. 3 y 1 = 3x2. Los platos deben ser iguales; los extras se pagan.</p>
+                    {picker(true, true, '¿En qué?')}
+                  </>
+                )}
+
+                {type === 'free_product' && picker(false, true, '¿Qué se regala?')}
+
+                {type === 'free_shipping' && <p className="text-sm text-black">El cliente no paga el domicilio.</p>}
+
+                {!noValue && !isCombo && (
+                  <>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {!lockedKind && (
+                        <Field id="discount_type" label="Descuento en">
+                          <select id="discount_type" value={form.kind} onChange={e => set('kind', e.target.value as PromotionForm['kind'])} className="ui-input">
+                            <option value="percentage">Porcentaje (%)</option>
+                            <option value="fixed_amount">Pesos ($)</option>
+                          </select>
+                        </Field>
+                      )}
+                      <Field id="discount_value" label={kind === 'percentage' ? 'Porcentaje (%)' : 'Valor en pesos ($)'}>
+                        <input
+                          id="discount_value"
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          max={kind === 'percentage' ? 100 : undefined}
+                          step={kind === 'percentage' ? 1 : 500}
+                          value={form.value}
+                          onChange={e => set('value', e.target.value)}
+                          className="ui-input"
+                        />
+                      </Field>
+                    </div>
+                    <Field id="applies_to" label="Se descuenta de">
+                      <select id="applies_to" value={form.appliesTo} onChange={e => set('appliesTo', e.target.value as PromotionForm['appliesTo'])} className="ui-input">
+                        <option value="total">Todo el pedido</option>
+                        <option value="categories">Categorías</option>
+                        <option value="products">Productos específicos</option>
+                        <option value="shipping">El domicilio</option>
+                      </select>
+                    </Field>
+                    {form.appliesTo === 'categories' && picker(true, false, 'Categorías')}
+                    {form.appliesTo === 'products' && picker(false, true, 'Productos')}
+                  </>
+                )}
+
+                {(type === 'free_shipping' || type === 'free_product' || type === 'threshold') &&
+                  amount('min_order_amount', 'Desde qué monto del pedido ($)', 'min', type === 'threshold' ? undefined : 'Déjalo vacío si no hay mínimo.')}
               </div>
-            </div>
+
+              <div className={CARD}>
+                <fieldset>
+                  <legend className={LABEL}>¿Qué días?</legend>
+                  <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {WEEK.map(d => (
+                      <Check key={d} checked={form.days.includes(d)} onChange={() => set('days', toggle(form.days, d))}>
+                        <span className="capitalize">{DAY_NAMES[d]}</span>
+                      </Check>
+                    ))}
+                  </div>
+                  <p className={`mt-1.5 ${HINT}`}>Sin marcar ninguno = todos los días.</p>
+                </fieldset>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field id="hours_start" label="Desde las">
+                    <input id="hours_start" type="time" value={form.from} onChange={e => set('from', e.target.value)} className="ui-input" />
+                  </Field>
+                  <Field id="hours_end" label="Hasta las">
+                    <input id="hours_end" type="time" value={form.to} onChange={e => set('to', e.target.value)} className="ui-input" />
+                  </Field>
+                </div>
+                <p className={HINT}>
+                  {form.from && form.to && form.to < form.from ? 'Termina al día siguiente, después de la medianoche.' : 'Vacío = todo el día. Hora de Colombia.'}
+                </p>
+              </div>
+
+              <div className={CARD}>
+                <Field id="name" label="Nombre (lo ve el cliente en su cuenta)" hint="Si lo dejas vacío, se escribe solo.">
+                  <input id="name" type="text" value={form.name} onChange={e => set('name', e.target.value)} className="ui-input" placeholder={summary || 'Ejemplo: Martes de 2x1'} />
+                </Field>
+                <Check checked={form.active} onChange={() => set('active', !form.active)}>
+                  Activa (desmárcala para dejarla en pausa)
+                </Check>
+              </div>
+            </>
           )}
 
-          {activeTab === 'visuals' && (
-            <div className="space-y-3">
-              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white/90 p-3 shadow-lg ring-1 ring-slate-100">
-                <div className="space-y-1">
-                  <label htmlFor="badge_text" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                    Texte du badge
-                  </label>
-                  <input
-                    type="text"
-                    id="badge_text"
-                    value={visuals.badge_text || ''}
-                    onChange={(e) => setVisuals({ ...visuals, badge_text: e.target.value })}
-                    className="ui-input mt-1"
-                    placeholder="Ex: 2x1, -20%, etc."
-                  />
+          {tab === 'options' && (
+            <>
+              <div className={CARD}>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field id="start_date" label="Empieza el (hora de Colombia)">
+                    <input id="start_date" type="datetime-local" value={form.start} onChange={e => set('start', e.target.value)} className="ui-input" />
+                  </Field>
+                  <Field id="end_date" label="Termina el (hora de Colombia)">
+                    <input id="end_date" type="datetime-local" value={form.end} onChange={e => set('end', e.target.value)} className="ui-input" />
+                  </Field>
                 </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label htmlFor="badge_color" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Couleur du texte du badge
-                    </label>
-                    <input
-                      type="color"
-                      id="badge_color"
-                      value={visuals.badge_color || '#FFFFFF'}
-                      onChange={(e) => setVisuals({ ...visuals, badge_color: e.target.value })}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label htmlFor="badge_bg_color" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Couleur de fond du badge
-                    </label>
-                    <input
-                      type="color"
-                      id="badge_bg_color"
-                      value={visuals.badge_bg_color || '#F9A826'}
-                      onChange={(e) => setVisuals({ ...visuals, badge_bg_color: e.target.value })}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {type !== 'free_shipping' && type !== 'free_product' && type !== 'threshold' && amount('min_order_amount', 'Pedido mínimo ($)', 'min')}
+                  {amount('max_order_amount', 'Pedido máximo ($)', 'max')}
+                  {kind === 'percentage' && !noValue && amount('max_discount_amount', 'Descuento máximo ($)', 'cap')}
                 </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="banner_text" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                    Texte de la bannière
-                  </label>
-                  <input
-                    type="text"
-                    id="banner_text"
-                    value={visuals.banner_text || ''}
-                    onChange={(e) => setVisuals({ ...visuals, banner_text: e.target.value })}
-                    className="ui-input mt-1"
-                    placeholder="Ex: Offre spéciale : 20% de réduction sur tous les tacos !"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label htmlFor="banner_text_color" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Couleur du texte de la bannière
-                    </label>
-                    <input
-                      type="color"
-                      id="banner_text_color"
-                      value={visuals.banner_text_color || '#000000'}
-                      onChange={(e) => setVisuals({ ...visuals, banner_text_color: e.target.value })}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white"
-                    />
+                <fieldset>
+                  <legend className={LABEL}>¿Para qué pedidos?</legend>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Check checked={form.orderTypes.includes('domicilio')} onChange={() => set('orderTypes', toggle(form.orderTypes, 'domicilio'))}>Domicilio</Check>
+                    <Check checked={form.orderTypes.includes('recoger')} onChange={() => set('orderTypes', toggle(form.orderTypes, 'recoger'))}>Recoger en el local</Check>
                   </div>
-
-                  <div className="space-y-1">
-                    <label htmlFor="banner_bg_color" className="block text-xs font-semibold uppercase tracking-wide text-black">
-                      Couleur de fond de la bannière
-                    </label>
-                    <input
-                      type="color"
-                      id="banner_bg_color"
-                      value={visuals.banner_bg_color || '#FFFFFF'}
-                      onChange={(e) => setVisuals({ ...visuals, banner_bg_color: e.target.value })}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white"
-                    />
-                  </div>
+                  <p className={`mt-1.5 ${HINT}`}>Sin marcar = los dos. Las promociones valen para los pedidos hechos en la página, no en la caja.</p>
+                </fieldset>
+              </div>
+              <div className={CARD}>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field id="max_uses" label="Usos en total">
+                    <input id="max_uses" type="number" inputMode="numeric" min="0" value={form.maxUses} onChange={e => set('maxUses', e.target.value)} className="ui-input" placeholder="Sin límite" />
+                  </Field>
+                  <Field id="max_uses_per_customer" label="Usos por cliente (celular)">
+                    <input id="max_uses_per_customer" type="number" inputMode="numeric" min="0" value={form.perClient} onChange={e => set('perClient', e.target.value)} className="ui-input" placeholder="Sin límite" />
+                  </Field>
                 </div>
+                <Check checked={form.firstOnly} onChange={() => set('firstOnly', !form.firstOnly)}>Solo en el primer pedido del cliente</Check>
+                <Field id="priority" label="Prioridad" hint="Si dos promociones chocan, gana el número más alto.">
+                  <input id="priority" type="number" min="0" max="100" value={form.priority} onChange={e => set('priority', parseInt(e.target.value, 10) || 0)} className="ui-input" />
+                </Field>
+              </div>
+            </>
+          )}
+
+          {tab === 'visuals' && (
+            <div className={CARD}>
+              <Field id="banner_text" label="Texto del anuncio">
+                <input id="banner_text" type="text" value={visual('banner_text')} onChange={e => setVisual('banner_text', e.target.value)} className="ui-input" placeholder={summary || 'Ejemplo: 2x1 los martes'} />
+              </Field>
+              <Field id="badge_text" label="Etiqueta corta">
+                <input id="badge_text" type="text" value={visual('badge_text')} onChange={e => setVisual('badge_text', e.target.value)} className="ui-input" placeholder="Ejemplo: 2x1, -20 %" />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                {([
+                  ['badge_color', 'Letra de la etiqueta', '#FFFFFF'],
+                  ['badge_bg_color', 'Fondo de la etiqueta', '#F9A826'],
+                  ['banner_text_color', 'Letra del anuncio', '#000000'],
+                  ['banner_bg_color', 'Fondo del anuncio', '#FFFFFF'],
+                ] as const).map(([key, label, fallback]) => (
+                  <Field key={key} id={key} label={label}>
+                    <input id={key} type="color" value={visual(key) || fallback} onChange={e => setVisual(key, e.target.value)} className="h-10 w-full rounded-lg border border-slate-200 bg-white" />
+                  </Field>
+                ))}
               </div>
             </div>
           )}
         </form>
 
-        <div className="flex flex-col gap-3 border-t border-slate-200/80 bg-white/90 p-6 sm:flex-row sm:items-center sm:justify-end">
+        <div
+          className="max-h-28 shrink-0 overflow-y-auto border-t border-dashed border-slate-300 bg-amber-50/70 px-4 py-2 text-sm leading-snug text-black sm:px-6"
+          data-testid="promotion-preview"
+        >
+          <p className={LABEL}>Lo que verá el cliente</p>
+          {problem ? (
+            <p className="text-slate-600">Falta: {problem}</p>
+          ) : (
+            <>
+              <p className="font-semibold">{row.name}</p>
+              {summary !== row.name && <p>{summary}</p>}
+              {example && (
+                <p>
+                  Ejemplo: {example.items}:{' '}
+                  {example.gift ? (
+                    <>paga {formatCurrencyCOP(example.after)} y recibe {example.gift} de regalo.</>
+                  ) : (
+                    <>
+                      <span className="line-through">{formatCurrencyCOP(example.before)}</span>{' '}
+                      <strong>{formatCurrencyCOP(example.after)}</strong>
+                    </>
+                  )}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+
+        {error && (
+          <div role="alert" className="mx-3 mb-2 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm font-medium text-black shadow-sm sm:mx-6">
+            {error}
+          </div>
+        )}
+
+        <div className="flex gap-3 border-t border-slate-200/80 bg-white/90 p-4 sm:justify-end sm:px-6">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center justify-center rounded-full border border-slate-300 px-5 py-2.5 text-sm font-semibold text-black transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary"
+            className="inline-flex flex-1 items-center justify-center rounded-full border border-slate-300 px-5 py-2.5 text-sm font-semibold text-black transition hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary sm:flex-none"
             disabled={loading}
           >
-            Annuler
+            Cancelar
           </button>
           <button
             type="submit"
-            onClick={handleSubmit}
-            className="inline-flex items-center justify-center gap-2 rounded-full border border-brand-primary bg-white px-5 py-2.5 text-sm font-semibold text-black shadow transition hover:bg-brand-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary"
+            form="promotion-form"
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-full border border-brand-primary bg-white px-5 py-2.5 text-sm font-semibold text-black shadow transition hover:bg-brand-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-primary sm:flex-none"
             disabled={loading}
           >
             {loading ? (
               <>
-                <div className="animate-spin rounded-full h-4 w-4 border-2 border-black border-t-transparent"></div>
-                <span>Enregistrement...</span>
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-black border-t-transparent"></div>
+                <span>Guardando...</span>
               </>
             ) : (
-              <span>Enregistrer</span>
+              <span>Guardar</span>
             )}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

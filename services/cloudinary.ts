@@ -1,6 +1,6 @@
 const env = import.meta.env as Record<string, string | undefined>;
 
-const CLOUDINARY_API_BASE = 'https://api.cloudinary.com/v1_1';
+const CLOUDINARY_API_BASE = env.VITE_CLOUDINARY_API_BASE?.trim() || 'https://api.cloudinary.com/v1_1';
 const CLOUDINARY_HOST_SUFFIX = 'cloudinary.com';
 
 const removeDiacritics = (value: string): string =>
@@ -41,7 +41,7 @@ const ensureEnv = (key: string, context: string): string => {
   const value = getEnv(key);
   if (!value) {
     throw new Error(
-      `Configuration Cloudinary manquante: définissez la variable d'environnement ${key} pour ${context}.`,
+      `Falta la configuración de Cloudinary: define la variable de entorno ${key} para ${context}.`,
     );
   }
   return value;
@@ -64,8 +64,8 @@ const uploadToCloudinary = async (
   file: File | Blob,
   { folder, uploadPreset, publicId, tags }: CloudinaryUploadOptions,
 ): Promise<string> => {
-  const cloudName = ensureEnv('VITE_CLOUDINARY_CLOUD_NAME', 'les téléversements de médias');
-  const preset = uploadPreset ?? ensureEnv('VITE_CLOUDINARY_UPLOAD_PRESET', 'les téléversements de médias');
+  const cloudName = ensureEnv('VITE_CLOUDINARY_CLOUD_NAME', 'subir archivos');
+  const preset = uploadPreset ?? ensureEnv('VITE_CLOUDINARY_UPLOAD_PRESET', 'subir archivos');
   const presetName = preset;
 
   const formData = new FormData();
@@ -96,16 +96,16 @@ const uploadToCloudinary = async (
 
     if (cloudinaryMessage && /upload preset/i.test(cloudinaryMessage)) {
       throw new Error(
-        `Le preset Cloudinary "${presetName}" est introuvable ou ne permet pas les téléversements non signés. ` +
-          'Vérifiez sa configuration dans votre console Cloudinary (Settings → Upload → Upload presets).',
+        `El preset de Cloudinary "${presetName}" no existe o no permite subir sin firma. ` +
+          'Revísalo en la consola de Cloudinary (Settings → Upload → Upload presets).',
       );
     }
 
-    throw new Error(cloudinaryMessage ?? `Échec du téléversement Cloudinary (statut ${response.status}).`);
+    throw new Error(cloudinaryMessage ?? `No se pudo subir el archivo a Cloudinary (estado ${response.status}).`);
   }
 
   if (!payload.secure_url && !payload.url) {
-    throw new Error("Cloudinary n'a pas renvoyé d'URL sécurisée pour le fichier téléversé.");
+    throw new Error('Cloudinary no devolvió una URL segura para el archivo subido.');
   }
 
   return payload.secure_url ?? payload.url!;

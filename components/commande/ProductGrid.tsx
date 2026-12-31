@@ -58,7 +58,7 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
     const formatUnit = useCallback((unit: ProductStockIssue['unit']) => {
         switch (unit) {
             case 'unite':
-                return 'unités';
+                return 'unidades';
             default:
                 return unit;
         }
@@ -101,8 +101,8 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
     }, [activeStockProductId, filteredProducts]);
 
     const stockIndicatorAriaLabel = useMemo(() => ({
-        low: 'Afficher les ingrédients en stock critique',
-        out: 'Afficher les ingrédients en rupture de stock',
+        low: 'Ver ingredientes con inventario bajo',
+        out: 'Ver ingredientes agotados',
     }), []);
 
     return (
@@ -118,7 +118,7 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
                                     : 'bg-white text-gray-800 shadow-md hover:bg-gray-100 border-2 border-gray-300'
                             }`}
                         >
-                            Tous
+                            Todos
                         </button>
                         {categories.map((cat) => (
                             <button
@@ -139,10 +139,10 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
                             type="button"
                             onClick={onNavigateToPlan}
                             className="inline-flex items-center gap-2 rounded-full border border-brand-primary bg-white px-4 py-2 text-sm font-semibold text-black shadow-sm transition hover:bg-brand-primary hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-                            title="Plan de salle"
+                            title="Plano del salón"
                         >
                             <LayoutDashboard size={16} />
-                            <span>Plan de salle</span>
+                            <span>Plano del salón</span>
                         </button>
                     </div>
                 </div>
@@ -195,7 +195,7 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
                                         <button
                                             type="button"
                                             className={`flex items-center justify-center rounded-full border p-1.5 text-base shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-white ${iconColorClasses}`}
-                                            aria-label={`${stockIconAriaLabel} pour ${product.nom_produit}`}
+                                            aria-label={`${stockIconAriaLabel} de ${product.nom_produit}`}
                                             aria-haspopup="dialog"
                                             aria-expanded={activeStockProductId === product.id}
                                             onClick={(event) => {
@@ -210,7 +210,7 @@ const ProductGridComponent: React.FC<ProductGridProps> = ({
                                             <div
                                                 className="z-20 mt-2 w-full max-w-full rounded-xl border border-amber-200 bg-white/95 text-left text-sm shadow-xl backdrop-blur"
                                                 role="dialog"
-                                                aria-label={`Ingrédients à surveiller pour ${product.nom_produit}`}
+                                                aria-label={`Ingredientes por revisar de ${product.nom_produit}`}
                                                 onClick={(event) => {
                                                     event.stopPropagation();
                                                     event.preventDefault();

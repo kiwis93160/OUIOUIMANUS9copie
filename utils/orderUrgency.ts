@@ -87,11 +87,11 @@ export const getOrderUrgencyLevel = (startTime?: number): OrderUrgencyLevel => {
 
   const minutes = (Date.now() - startTime) / 60000;
 
-  if (minutes >= 20) {
+  if (minutes >= 12) {
     return 'critical';
   }
 
-  if (minutes >= 10) {
+  if (minutes >= 8) {
     return 'warning';
   }
 

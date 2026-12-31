@@ -26,6 +26,34 @@ const createDisabledClient = (): SupabaseClient => {
   return createFallbackClient() as SupabaseClient;
 };
 
+/** Casilla del navegador donde queda la sesión del equipo. */
+export const CASILLA_SESION = 'ouioui-equipo-sesion';
+
+const LIMITE_AUTH = 12_000;
+
+/**
+ * Las peticiones a Auth tienen un tiempo máximo: el SDK bloquea todas las demás mientras renueva la sesión, y
+ * con un wifi que no contesta la pantalla quedaría congelada.
+ * Al renovar, un fallo pasajero del servidor (429, 5xx) se presenta como 503: con cualquier otro número el SDK
+ * borraría una sesión que todavía es válida y sacaría a la persona en pleno servicio.
+ */
+const fetchDelEquipo: typeof fetch = async (entrada, opciones) => {
+  const url = typeof entrada === 'string' ? entrada : entrada instanceof URL ? entrada.href : entrada.url;
+  if (!url.includes('/auth/v1/')) {
+    return fetch(entrada, opciones);
+  }
+
+  const corte = new AbortController();
+  const reloj = setTimeout(() => corte.abort(), LIMITE_AUTH);
+  try {
+    const respuesta = await fetch(entrada, { ...opciones, signal: corte.signal });
+    const pasajero = respuesta.status === 429 || respuesta.status >= 500;
+    return pasajero && url.includes('grant_type=refresh_token') ? new Response(null, { status: 503 }) : respuesta;
+  } finally {
+    clearTimeout(reloj);
+  }
+};
+
 let supabaseClient: SupabaseClient;
 let supabaseConfigured = true;
 
@@ -45,9 +73,14 @@ try {
   const normalizedUrl = normalizeSupabaseUrl(url);
 
   supabaseClient = createClient(normalizedUrl, anonKey, {
+    // El tiempo real sigue solo a la sesión: el SDK envía cada token renovado a los canales abiertos.
     auth: {
-      persistSession: false,
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storageKey: CASILLA_SESION,
     },
+    global: { fetch: fetchDelEquipo },
   });
 } catch (error) {
   supabaseConfigured = false;

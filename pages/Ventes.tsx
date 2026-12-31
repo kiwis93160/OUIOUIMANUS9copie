@@ -5,6 +5,7 @@ import {
   DollarSign,
   Utensils,
   HandPlatter,
+  Hourglass,
   MoreVertical,
   Pencil,
   Trash2,
@@ -17,12 +18,14 @@ import TableModal, { TableFormValues } from '../components/TableModal';
 import { useAuth } from '../contexts/AuthContext';
 import Modal from '../components/Modal';
 import { formatTableName } from '../utils/tableName';
+import { resumirSala, textoClientes } from '../utils/sala';
 
 type StatusDescriptor = { text: string; statusClass: string; Icon: React.ComponentType<{ size?: number }> };
 
 const STATUS_DESCRIPTORS: Record<Table['statut'], StatusDescriptor> = {
   libre: { text: 'Libre', statusClass: 'status--free', Icon: Armchair },
-  en_cuisine: { text: 'En cuisine', statusClass: 'status--preparing', Icon: Utensils },
+  sin_pedir: { text: 'Sin pedir', statusClass: 'status--waiting', Icon: Hourglass },
+  en_cuisine: { text: 'En cocina', statusClass: 'status--preparing', Icon: Utensils },
   para_entregar: { text: 'Para entregar', statusClass: 'status--ready', Icon: HandPlatter },
   para_pagar: { text: 'Para pagar', statusClass: 'status--payment', Icon: DollarSign },
 };
@@ -31,6 +34,8 @@ const getTableStatus = (table: Table): StatusDescriptor => {
   switch (table.statut) {
     case 'libre':
       return STATUS_DESCRIPTORS.libre;
+    case 'sin_pedir':
+      return STATUS_DESCRIPTORS.sin_pedir;
     case 'en_cuisine':
       return STATUS_DESCRIPTORS.en_cuisine;
     case 'para_entregar':
@@ -62,14 +67,25 @@ const TableCard: React.FC<{
   onDelete?: (table: Table) => Promise<void> | void;
   isDeleting?: boolean;
   onSeatGuests?: (table: Table) => void;
-}> = ({ table, onServe, canEdit, onEdit, onDelete, isDeleting, onSeatGuests }) => {
+  onRelease: (table: Table) => void;
+  isReleasing?: boolean;
+}> = ({ table, onServe, canEdit, onEdit, onDelete, isDeleting, onSeatGuests, onRelease, isReleasing }) => {
   const navigate = useNavigate();
   const { text, statusClass, Icon } = getTableStatus(table);
+  // En solo lectura las tarjetas solo informan.
+  const isClickable = canEdit;
+  // Sin su mesa, un pedido abierto ya no se puede cobrar desde la sala.
+  const isOccupied = table.statut !== 'libre';
+  const timerStart = table.statut === 'sin_pedir' ? table.date_creation : table.date_envoi_cuisine;
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const handleCardClick = () => {
-    if (table.statut === 'libre' && onSeatGuests) {
+    if (!isClickable) {
+      return;
+    }
+
+    if (canEdit && table.statut === 'libre' && onSeatGuests) {
       onSeatGuests(table);
       return;
     }
@@ -82,6 +98,8 @@ const TableCard: React.FC<{
   };
 
   const handleCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // Enter sobre un botón de la tarjeta no abre además la mesa.
+    if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       handleCardClick();
@@ -90,9 +108,14 @@ const TableCard: React.FC<{
 
   const handleServeClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    if (table.commandeId) {
+    if (canEdit && table.commandeId) {
       onServe(table.commandeId);
     }
+  };
+
+  const handleReleaseClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    onRelease(table);
   };
 
   const handleMenuToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -143,9 +166,9 @@ const TableCard: React.FC<{
     <div
       onClick={handleCardClick}
       onKeyDown={handleCardKeyDown}
-      className={`ui-card status-card ${statusClass} relative h-full`}
-      role="button"
-      tabIndex={0}
+      className={`ui-card status-card ${statusClass} relative h-full ${isClickable ? '' : 'cursor-default'}`}
+      role={isClickable ? 'button' : undefined}
+      tabIndex={isClickable ? 0 : undefined}
     >
       {table.statut === 'para_entregar' && table.readyOrdersCount && table.readyOrdersCount > 0 && (
         <div className="absolute left-3 top-3 z-10">
@@ -162,7 +185,7 @@ const TableCard: React.FC<{
             className="flex h-9 w-9 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
             aria-haspopup="menu"
             aria-expanded={isMenuOpen}
-            aria-label="Options de la table"
+            aria-label="Opciones de la mesa"
             disabled={isDeleting}
           >
             <MoreVertical size={18} />
@@ -175,16 +198,16 @@ const TableCard: React.FC<{
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-gray-700 transition hover:bg-gray-100"
               >
                 <Pencil size={16} />
-                Modifier
+                Editar
               </button>
               <button
                 type="button"
                 onClick={handleDeleteClick}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-                disabled={isDeleting}
+                disabled={isDeleting || isOccupied}
               >
                 <Trash2 size={16} />
-                {isDeleting ? 'Suppression…' : 'Supprimer'}
+                {isDeleting ? 'Eliminando…' : isOccupied ? 'Eliminar (mesa ocupada)' : 'Eliminar'}
               </button>
             </div>
           )}
@@ -193,9 +216,9 @@ const TableCard: React.FC<{
 
       <div className="status-card__header">
         <h3 className="status-card__title">{displayName}</h3>
-        {table.date_envoi_cuisine && table.statut !== 'libre' && (
+        {timerStart && table.statut !== 'libre' && (
           <div className="status-card__timer">
-            <OrderTimer startTime={table.date_envoi_cuisine} className="w-full justify-center" />
+            <OrderTimer startTime={timerStart} className="w-full justify-center" />
           </div>
         )}
       </div>
@@ -203,12 +226,28 @@ const TableCard: React.FC<{
       <div className="status-card__body">
         <Icon size={56} className="status-card__icon" />
         <p className="status-card__state">{text}</p>
+        {table.statut !== 'libre' && table.couverts ? (
+          <p className="status-card__meta">{textoClientes(table.couverts)}</p>
+        ) : null}
       </div>
 
-      {(table.estado_cocina === 'listo' || table.statut === 'para_entregar') && (
+      {canEdit && table.statut === 'sin_pedir' && (
+        <div className="status-card__footer">
+          <button
+            type="button"
+            onClick={handleReleaseClick}
+            disabled={isReleasing}
+            className="ui-btn ui-btn-accent status-card__cta"
+          >
+            {isReleasing ? 'Liberando…' : 'Liberar mesa'}
+          </button>
+        </div>
+      )}
+
+      {canEdit && (table.estado_cocina === 'listo' || table.statut === 'para_entregar') && (
         <div className="status-card__footer">
           <button type="button" onClick={handleServeClick} className="ui-btn ui-btn-accent status-card__cta">
-            ENTREGADA
+            Entregada
           </button>
         </div>
       )}
@@ -235,6 +274,7 @@ const Ventes: React.FC = () => {
   const [seatGuestsValue, setSeatGuestsValue] = useState<number | null>(null);
   const [seatGuestsError, setSeatGuestsError] = useState<string | null>(null);
   const [isSeatingGuests, setIsSeatingGuests] = useState(false);
+  const [releasingTableId, setReleasingTableId] = useState<string | null>(null);
   const fetchIdRef = useRef(0);
 
   const fetchTables = useCallback(async () => {
@@ -245,11 +285,13 @@ const Ventes: React.FC = () => {
         setTables(data);
         setFetchError(null);
       }
+      return data;
     } catch (error) {
       console.error('Failed to fetch tables', error);
       if (fetchId === fetchIdRef.current) {
-        setFetchError('Impossible de charger le plan de salle. Veuillez réessayer.');
+        setFetchError('No se pudo cargar el plano del salón. Inténtalo de nuevo.');
       }
+      return undefined;
     } finally {
       if (fetchId === fetchIdRef.current) {
         setLoading(false);
@@ -267,6 +309,10 @@ const Ventes: React.FC = () => {
       unsubscribe();
     };
   }, [fetchTables]);
+
+  useEffect(() => {
+    if (canEditTables) void api.resumePendingStock();
+  }, [canEditTables]);
 
   const handleModalClose = useCallback(() => {
     setIsModalOpen(false);
@@ -319,12 +365,12 @@ const Ventes: React.FC = () => {
 
   const handleSeatGuestsSubmit = useCallback(
     async (couverts: number) => {
-      if (!seatGuestsTable) {
+      if (!canEditTables || !seatGuestsTable) {
         return;
       }
 
       if (!Number.isInteger(couverts) || couverts <= 0) {
-        setSeatGuestsError('Veuillez sélectionner un nombre de couverts valide.');
+        setSeatGuestsError('Elige un número de cubiertos válido.');
         return;
       }
 
@@ -341,12 +387,12 @@ const Ventes: React.FC = () => {
         navigate(`/commande/${seatGuestsTable.id}`);
       } catch (error) {
         console.error('Failed to open table with couverts:', error);
-        setActionError("Impossible d'ouvrir la table. Veuillez réessayer.");
+        setActionError('No se pudo abrir la mesa. Inténtalo de nuevo.');
       } finally {
         setIsSeatingGuests(false);
       }
     },
-    [fetchTables, navigate, seatGuestsTable],
+    [canEditTables, fetchTables, navigate, seatGuestsTable],
   );
 
   const handleSeatGuestsSelect = useCallback(
@@ -371,7 +417,7 @@ const Ventes: React.FC = () => {
         let successMessage = '';
         if (modalMode === 'create') {
           await api.createTable(values);
-          successMessage = 'Table créée avec succès.';
+          successMessage = 'Mesa creada.';
         } else {
           if (!selectedTable) {
             const message = 'No se seleccionó ninguna mesa para actualizar.';
@@ -379,7 +425,7 @@ const Ventes: React.FC = () => {
             throw new Error(message);
           }
           await api.updateTable(selectedTable.id, values);
-          successMessage = 'Table mise à jour avec succès.';
+          successMessage = 'Mesa actualizada.';
         }
 
         await fetchTables();
@@ -389,8 +435,8 @@ const Ventes: React.FC = () => {
         console.error('Failed to save table:', error);
         const message =
           modalMode === 'create'
-            ? 'Impossible de créer la table. Veuillez réessayer.'
-            : 'Impossible de mettre à jour la table. Veuillez réessayer.';
+            ? 'No se pudo crear la mesa. Inténtalo de nuevo.'
+            : 'No se pudo actualizar la mesa. Inténtalo de nuevo.';
         setActionError(message);
         throw new Error(message);
       }
@@ -400,7 +446,7 @@ const Ventes: React.FC = () => {
 
   const handleDeleteTable = useCallback(
     async (table: Table) => {
-      if (!confirm('Supprimer cette table ? Cette action est irréversible.')) {
+      if (!confirm('¿Eliminar esta mesa? No se puede deshacer.')) {
         return;
       }
 
@@ -411,10 +457,14 @@ const Ventes: React.FC = () => {
       try {
         await api.deleteTable(table.id);
         await fetchTables();
-        setActionSuccess('Table supprimée avec succès.');
+        setActionSuccess('Mesa eliminada.');
       } catch (error) {
         console.error('Failed to delete table:', error);
-        setActionError('Impossible de supprimer la table. Veuillez réessayer.');
+        setActionError(
+          error instanceof Error && error.message.includes('sin cobrar')
+            ? 'La mesa se acaba de ocupar y tiene platos sin cobrar. No se eliminó.'
+            : 'No se pudo eliminar la mesa. Inténtalo de nuevo.',
+        );
       } finally {
         setDeletingTableId(null);
       }
@@ -424,6 +474,7 @@ const Ventes: React.FC = () => {
 
   const handleServeOrder = useCallback(
     async (orderId: string) => {
+      if (!canEditTables) return;
       setActionError(null);
       setActionSuccess(null);
       
@@ -446,16 +497,40 @@ const Ventes: React.FC = () => {
         await fetchTables();
       } catch (error) {
         console.error('Failed to mark order as served:', error);
-        setActionError('Impossible de marquer la commande comme servie. Veuillez réessayer.');
+        setActionError('No se pudo marcar el pedido como entregado. Inténtalo de nuevo.');
         // Rollback en cas d'erreur
         await fetchTables();
       }
     },
-    [fetchTables, tables],
+    [canEditTables, fetchTables, tables],
+  );
+
+  const handleReleaseTable = useCallback(
+    async (table: Table) => {
+      if (!canEditTables || !table.commandeId) return;
+      setActionError(null);
+      setActionSuccess(null);
+      setReleasingTableId(table.id);
+
+      try {
+        // Sin platos conocidos no se quita ninguno: si el pedido tiene platos, la mesa sigue ocupada.
+        await api.cancelUnsentTableOrder(table.commandeId, { knownItemIds: [] });
+        const data = await fetchTables();
+        if (data?.find(current => current.id === table.id)?.commandeId === table.commandeId) {
+          setActionError('Esta mesa tiene platos sin enviar. Ábrela para revisarlos.');
+        }
+      } catch (error) {
+        console.error('Failed to release table:', error);
+        setActionError('No se pudo liberar la mesa. Inténtalo de nuevo.');
+      } finally {
+        setReleasingTableId(null);
+      }
+    },
+    [canEditTables, fetchTables],
   );
 
   if (loading) {
-    return <p className="section-text section-text--muted">Chargement du plan de salle...</p>;
+    return <p className="section-text section-text--muted">Cargando el plano del salón...</p>;
   }
 
   const modalInitialValues =
@@ -469,16 +544,43 @@ const Ventes: React.FC = () => {
 
   const showCouvertsField = modalMode === 'edit' && Boolean(selectedTable?.commandeId);
 
+  const resumen = resumirSala(tables);
+  const cifras: Array<[string, string | number]> = [
+    ['Mesas ocupadas', `${resumen.ocupadas} de ${resumen.total}`],
+    ['Clientes', resumen.clientes],
+    ['Sin pedir', resumen.sinPedir],
+    ['En cocina', resumen.enCocina],
+    ['Para entregar', resumen.paraEntregar],
+    ['Para pagar', resumen.paraPagar],
+  ];
+
   return (
     <div>
       <div className="flex flex-col gap-4">
+        {!canEditTables && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+            Solo lectura: aquí solo se miran las mesas.
+          </p>
+        )}
+
         {canEditTables && (
           <div className="flex justify-end">
             <button type="button" onClick={openCreateModal} className="ui-btn ui-btn-primary flex items-center gap-2">
               <Plus size={18} />
-              Ajouter une table
+              Agregar una mesa
             </button>
           </div>
+        )}
+
+        {tables.length > 0 && (
+          <dl className="flex flex-wrap gap-x-5 gap-y-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700">
+            {cifras.map(([nombre, valor]) => (
+              <div key={nombre} className="flex gap-1.5">
+                <dt>{nombre}</dt>
+                <dd className="font-bold text-gray-900">{valor}</dd>
+              </div>
+            ))}
+          </dl>
         )}
 
         {fetchError && (
@@ -505,6 +607,8 @@ const Ventes: React.FC = () => {
             onDelete={handleDeleteTable}
             isDeleting={deletingTableId === table.id}
             onSeatGuests={handleSeatGuests}
+            onRelease={handleReleaseTable}
+            isReleasing={releasingTableId === table.id}
           />
         ))}
       </div>
@@ -512,7 +616,7 @@ const Ventes: React.FC = () => {
       <Modal
         isOpen={isSeatGuestsModalOpen}
         onClose={handleSeatGuestsClose}
-        title="CUBIERTOS"
+        title="Cubiertos"
         size="sm"
       >
         <div className="space-y-5 text-left">
@@ -547,7 +651,7 @@ const Ventes: React.FC = () => {
               className="ui-btn ui-btn-secondary"
               disabled={isSeatingGuests}
             >
-              Annuler
+              Cancelar
             </button>
           </div>
         </div>

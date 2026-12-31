@@ -1,9 +1,10 @@
-import React from 'react';
-import { Check, DollarSign, MessageSquare, MinusCircle, PlusCircle, Send } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, DollarSign, Lock, MessageSquare, MinusCircle, PlusCircle, Send } from 'lucide-react';
 import type { Order, OrderItem } from '../../types';
 import { formatCurrencyCOP } from '../../utils/formatIntegerAmount';
 import { mapIngredientIdsToNames, type IngredientNameMap } from '../../utils/ingredientNames';
 import { formatTableLabelForOrder } from '../../utils/tableName';
+import { PLATO_EMPEZADO, cocinaYaEmpezo } from '../../utils/platoEmpezado';
 
 const isFreeShippingType = (type?: string | null) => (type ?? '').toLowerCase() === 'free_shipping';
 
@@ -17,6 +18,10 @@ export interface OrderSummaryProps {
     order: Order; // Ajout de l'objet Order complet
     total: number;
     onQuantityChange: (itemIndex: number, change: number) => void;
+    /** Quitar una unidad de un plato enviado. Sin esta función no hay botón. */
+    onRemoveSentItem?: (item: OrderItem) => void;
+    /** El administrador puede quitar un plato que la cocina ya empezó. */
+    canRemoveStarted: boolean;
     onCommentChange: (itemIndex: number, newComment: string) => void;
     onPersistComment: (itemIndex: number) => void;
     onStartEditingComment: (itemId: string) => void;
@@ -36,6 +41,8 @@ const OrderSummary: React.FC<OrderSummaryProps> = ({
     order,
     total,
     onQuantityChange,
+    onRemoveSentItem,
+    canRemoveStarted,
     onCommentChange,
     onPersistComment,
     onStartEditingComment,
@@ -49,6 +56,7 @@ const OrderSummary: React.FC<OrderSummaryProps> = ({
     className,
     ingredientNameMap,
 }) => {
+    const [lockedItemId, setLockedItemId] = useState<string | null>(null);
     const totalItemsCount = categorizedItems.pending.length + categorizedItems.sent.length;
     const renderExcludedIngredients = (item: OrderItem) => {
         const excludedLabels = mapIngredientIdsToNames(item.excluded_ingredients, ingredientNameMap);
@@ -80,6 +88,29 @@ const OrderSummary: React.FC<OrderSummaryProps> = ({
                     </div>
                 ))}
             </div>
+        );
+    };
+
+    const renderRemoveSent = (item: OrderItem) => {
+        if (!onRemoveSentItem) return null;
+
+        // Bloqueado pero tocable: al tocarlo explica por qué.
+        const locked = !canRemoveStarted && cocinaYaEmpezo(item, order);
+        return (
+            <button
+                type="button"
+                aria-disabled={locked}
+                aria-label={`Quitar ${item.nom_produit}`}
+                onClick={() => (locked ? setLockedItemId(item.id) : onRemoveSentItem(item))}
+                className={`inline-flex min-h-[44px] items-center gap-2 rounded-full border px-4 text-sm font-semibold transition ${
+                    locked
+                        ? 'border-gray-300 bg-gray-100 text-gray-500'
+                        : 'border-red-300 bg-white text-red-700 hover:bg-red-50'
+                }`}
+            >
+                {locked ? <Lock size={16} /> : <MinusCircle size={18} />}
+                Quitar
+            </button>
         );
     };
 
@@ -185,9 +216,17 @@ const OrderSummary: React.FC<OrderSummaryProps> = ({
                                                 {formatCurrencyCOP(item.quantite * item.prix_unitaire)}
                                             </p>
                                         </div>
-                                        <p className="text-sm text-gray-700 mt-2">
-                                            {formatCurrencyCOP(item.prix_unitaire)} /u
-                                        </p>
+                                        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                                            <p className="text-sm text-gray-700">
+                                                {formatCurrencyCOP(item.prix_unitaire)} /u
+                                            </p>
+                                            {renderRemoveSent(item)}
+                                        </div>
+                                        {lockedItemId === item.id && !canRemoveStarted && cocinaYaEmpezo(item, order) && (
+                                            <p role="alert" className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">
+                                                {PLATO_EMPEZADO}.
+                                            </p>
+                                        )}
                                         {renderExtras(item, 'sent-extra')}
                                         {renderExcludedIngredients(item)}
                                         {item.commentaire && (
@@ -206,7 +245,7 @@ const OrderSummary: React.FC<OrderSummaryProps> = ({
                         <span>Subtotal</span>
                         <span>{formatCurrencyCOP(order.subtotal ?? 0)}</span>
                     </div>
-                    {order.total_discount && order.total_discount > 0 && (
+                    {(order.total_discount ?? 0) > 0 && (
                         <div className="flex flex-wrap items-center justify-between gap-2 text-green-600">
                             <span>Descuento total</span>
                             <span>- {formatCurrencyCOP(order.total_discount)}</span>

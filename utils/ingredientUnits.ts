@@ -38,14 +38,16 @@ export const convertPriceFromStorageToBase = (unit: IngredientUnit, storedPrice:
 export const getPriceDisplayUnitLabel = (unit: IngredientUnit): string => {
   const base = getIngredientBaseUnit(unit);
   if (base === 'unite') {
-    return "unité";
+    return "unidad";
   }
   return base;
 };
 
+export const getStockUnitLabel = (unit: IngredientUnit): string => (unit === 'unite' ? 'unidades' : unit);
+
 export const getPriceDisplayLabel = (unit: IngredientUnit): string => {
   const baseLabel = getPriceDisplayUnitLabel(unit);
-  return `Prix par ${baseLabel}`;
+  return `Precio por ${baseLabel}`;
 };
 
 const USAGE_TO_STOCK_FACTOR: Record<IngredientUnit, number> = {

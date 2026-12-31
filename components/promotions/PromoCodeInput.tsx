@@ -10,7 +10,7 @@ interface PromoCodeInputProps {
 }
 
 /**
- * Composant pour saisir et appliquer un code promo
+ * Campo para escribir y aplicar un código
  */
 const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
   onApply,
@@ -23,7 +23,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
-  // Si un code est déjà appliqué, afficher l'état appliqué
+  // Con un código ya aplicado se muestra su estado
   if (appliedCode) {
     return (
       <div className={`mt-4 ${className}`}>
@@ -33,7 +33,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
               <Check size={16} />
             </div>
             <div>
-              <p className="text-sm font-medium text-green-800">Code promo appliqué</p>
+              <p className="text-sm font-medium text-green-800">Código aplicado</p>
               <p className="text-xs text-green-600">{appliedCode}</p>
             </div>
           </div>
@@ -41,7 +41,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
             onClick={onRemove}
             className="text-gray-500 hover:text-gray-700"
             disabled={disabled}
-            aria-label="Supprimer le code promo"
+            aria-label="Quitar el código"
           >
             <X size={18} />
           </button>
@@ -50,12 +50,12 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
     );
   }
   
-  // Sinon, afficher le formulaire de saisie
+  // Sin código: el formulario
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
     if (!code.trim()) {
-      setError('Veuillez saisir un code promo');
+      setError('Escribe un código.');
       return;
     }
     
@@ -65,11 +65,11 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
     try {
       const isValid = await onApply(code.trim());
       if (!isValid) {
-        setError('Code promo invalide ou expiré');
+        setError('Este código no es válido o ya venció.');
         setCode('');
       }
     } catch (err) {
-      setError('Une erreur est survenue');
+      setError('No se pudo validar el código. Intenta de nuevo.');
       console.error(err);
     } finally {
       setLoading(false);
@@ -78,7 +78,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
   
   return (
     <div className={`mt-4 ${className}`}>
-      <p className="text-sm font-medium text-gray-700 mb-1">Code promo</p>
+      <p className="text-sm font-medium text-gray-700 mb-1">Código promocional</p>
       <form onSubmit={handleSubmit} className="flex gap-2">
         <div className="relative flex-1">
           <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-gray-500">
@@ -88,7 +88,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
             type="text"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            placeholder="Saisir un code promo"
+            placeholder="Escribe tu código"
             className="w-full pl-10 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 text-gray-700 bg-white"
             disabled={disabled || loading}
           />
@@ -98,7 +98,7 @@ const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
           className="bg-orange-500 text-white py-2 px-4 rounded-lg font-medium hover:bg-orange-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
           disabled={disabled || loading || !code.trim()}
         >
-          {loading ? <Loader2 size={16} className="animate-spin" /> : 'Appliquer'}
+          {loading ? <Loader2 size={16} className="animate-spin" /> : 'Aplicar'}
         </button>
       </form>
       {error && <p className="text-xs text-red-500 mt-1">{error}</p>}

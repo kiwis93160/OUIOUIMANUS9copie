@@ -2,6 +2,8 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import type { MutableRefObject } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import { PAYMENTS_PERMISSION_KEY } from '../constants';
 import { uploadPaymentReceipt } from '../services/cloudinary';
 import { Order, Product, Category, OrderItem, Ingredient, SelectedProductExtraOption } from '../types';
 import PaymentModal from '../components/PaymentModal';
@@ -10,25 +12,26 @@ import { createOrderItemsSnapshot, areOrderItemSnapshotsEqual, type OrderItemsSn
 import ProductGrid, { ProductStockStatus, ProductStockStatusMap } from '../components/commande/ProductGrid';
 import OrderSummary from '../components/commande/OrderSummary';
 import ItemCustomizationModal, { type ItemCustomizationResult } from '../components/commande/ItemCustomizationModal';
+import { resolveOrderTotals } from '../utils/orderTotals';
+import { planOrderItemChanges } from '../utils/orderMerge';
+import { PLATO_EMPEZADO, cocinaYaEmpezo } from '../utils/platoEmpezado';
+import { nuevoUuid } from '../services/existencias';
 import { createIngredientNameMap } from '../utils/ingredientNames';
 import { sortCategoriesForMenu, sortProductsForMenu } from '../utils/menuCategoryOrder';
 
-const isPersistedItemId = (value?: string) =>
-    !!value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+/** Cada cuánto se leen los cambios de las otras tabletas si no llega ningún aviso. */
+const REFRESH_INTERVAL_MS = 8000;
+
+const errorMessage = (error: unknown, fallback: string) =>
+    error instanceof Error && error.message ? error.message : fallback;
+
+/** Pedido abierto de una mesa, sin crear nada: lo usa el perfil de solo lectura. */
+const findOpenOrderByTableId = async (tableId: string): Promise<Order | null> => {
+    const table = (await api.getTables()).find(candidate => candidate.id === tableId);
+    return table?.commandeId ? (await api.getOrderById(table.commandeId)) ?? null : null;
+};
 
 const cloneOrder = (order: Order): Order => JSON.parse(JSON.stringify(order));
-
-const generateTempId = (() => {
-    let counter = 0;
-    return () => {
-        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-            return `tmp-${crypto.randomUUID()}`;
-        }
-
-        counter += 1;
-        return `tmp-${Date.now()}-${counter}`;
-    };
-})();
 
 const normalizeComment = (value?: string | null) => (value ?? '').trim();
 
@@ -147,6 +150,11 @@ const Commande: React.FC = () => {
     const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
     const [loading, setLoading] = useState(true);
     const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+    const { role } = useAuth();
+    const canEdit = role?.permissions?.['/ventes'] === 'editor';
+    // Como en la base: administra quien valida los pagos.
+    const isAdmin = role?.permissions?.[PAYMENTS_PERMISSION_KEY] === 'editor';
+    const [sentItemToRemove, setSentItemToRemove] = useState<OrderItem | null>(null);
     const [isExitConfirmOpen, setExitConfirmOpen] = useState(false);
     const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
     const [isSendingToKitchen, setIsSendingToKitchen] = useState(false);
@@ -156,10 +164,13 @@ const Commande: React.FC = () => {
     const orderRef = useRef<Order | null>(order);
     const originalOrderRef = useRef<Order | null>(originalOrder);
     const serverOrderRef = useRef<Order | null>(null);
-    const pendingServerOrderRef = useRef<Order | null>(null);
     const itemsSyncTimeoutRef = useRef<number | null>(null);
     const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
     const ignoreRealtimeRefreshUntilRef = useRef<number>(0);
+    const editingCommentIdRef = useRef<string | null>(null);
+    // Un cobro que quedó a medias se termina desde la ventana de pago: no se sale de la pantalla antes.
+    const paymentUnfinishedRef = useRef(false);
+    const uploadedReceiptRef = useRef<{ file: File; url: string } | null>(null);
     const currentItemsSnapshotCacheRef = useRef<OrderItemsSnapshotCache | null>(null);
     const originalItemsSnapshotCacheRef = useRef<OrderItemsSnapshotCache | null>(null);
     const quantityUpdateTimeouts = useRef<Map<string, NodeJS.Timeout>>(new Map());
@@ -204,6 +215,10 @@ const Commande: React.FC = () => {
         originalOrderRef.current = originalOrder;
     }, [originalOrder]);
 
+    useEffect(() => {
+        editingCommentIdRef.current = editingCommentId;
+    }, [editingCommentId]);
+
     const isOrderSynced = useCallback((comparisonOrder?: Order | null) => {
         const currentOrder = orderRef.current;
         if (!currentOrder) {
@@ -223,105 +238,96 @@ const Commande: React.FC = () => {
         return areOrderItemSnapshotsEqual(referenceSnapshot, currentSnapshot);
     }, [getCachedSnapshot]);
 
-    const applyPendingServerSnapshot = useCallback(() => {
-        const pendingOrder = pendingServerOrderRef.current;
-        if (!pendingOrder) {
-            return;
+    /**
+     * Muestra el pedido guardado. Lo que se tocó en la pantalla desde `referenceItems` se conserva encima:
+     * todavía no está guardado.
+     */
+    const applyServerOrder = useCallback((serverOrder: Order, referenceItems?: OrderItem[]) => {
+        const current = orderRef.current;
+        let nextOrder = serverOrder;
+        if (
+            current
+            && referenceItems
+            && !areOrderItemSnapshotsEqual(createOrderItemsSnapshot(current.items), createOrderItemsSnapshot(referenceItems))
+        ) {
+            const items = planOrderItemChanges(referenceItems, current.items, serverOrder.items, nuevoUuid).resultado;
+            nextOrder = {
+                ...serverOrder,
+                items,
+                ...resolveOrderTotals({ ...serverOrder, items, previousItems: serverOrder.items }),
+            };
         }
 
-        const pendingItemsSnapshot = createOrderItemsSnapshot(pendingOrder.items);
-        serverOrderRef.current = cloneOrder(pendingOrder);
+        orderRef.current = nextOrder;
+        setOrder(nextOrder);
+        updateSnapshotCache(currentItemsSnapshotCacheRef, nextOrder.items);
 
-        const currentOrder = orderRef.current;
-        if (currentOrder) {
-            const currentSnapshot = getCachedSnapshot(currentOrder.items, currentItemsSnapshotCacheRef);
-            if (areOrderItemSnapshotsEqual(currentSnapshot, pendingItemsSnapshot)) {
-                pendingServerOrderRef.current = null;
-                return;
-            }
-        }
-
-        pendingServerOrderRef.current = null;
-        orderRef.current = pendingOrder;
-        setOrder(pendingOrder);
-        updateSnapshotCache(currentItemsSnapshotCacheRef, pendingOrder.items, pendingItemsSnapshot);
-
-        const originalSnapshot = cloneOrder(pendingOrder);
+        serverOrderRef.current = cloneOrder(serverOrder);
+        const originalSnapshot = cloneOrder(serverOrder);
         originalOrderRef.current = originalSnapshot;
         setOriginalOrder(originalSnapshot);
         updateSnapshotCache(originalItemsSnapshotCacheRef, originalSnapshot.items);
-    }, [getCachedSnapshot, updateSnapshotCache]);
+    }, [updateSnapshotCache]);
 
-    const fetchOrderData = useCallback(async (isRefresh = false) => {
-        if (!tableId) return;
-        
-        try {
-            if (!isRefresh) setLoading(true);
+    /** Lee los cambios de las otras tabletas. Espera su turno: nunca lee a mitad de un guardado. */
+    const refreshOrder = useCallback((): Promise<void> => {
+        const run = async () => {
+            const currentOrderId = orderRef.current?.id;
+            if (!currentOrderId) return;
 
-            if (isRefresh) {
-                const orderData = await api.createOrGetOrderByTableId(tableId);
-                const serverSnapshot = cloneOrder(orderData);
-                serverOrderRef.current = serverSnapshot;
-                const shouldSyncState = isOrderSynced();
-
-                if (shouldSyncState) {
-                    pendingServerOrderRef.current = null;
-                    setOrder(orderData);
-                    orderRef.current = orderData;
-                    updateSnapshotCache(currentItemsSnapshotCacheRef, orderData.items);
-
-                    const originalSnapshot = cloneOrder(orderData);
-                    originalOrderRef.current = originalSnapshot;
-                    setOriginalOrder(originalSnapshot);
-                    updateSnapshotCache(originalItemsSnapshotCacheRef, originalSnapshot.items);
-                } else {
-                    const confirmedOrder = originalOrderRef.current;
-                    if (confirmedOrder && JSON.stringify(confirmedOrder) === JSON.stringify(orderData)) {
-                        pendingServerOrderRef.current = null;
-                    } else {
-                        pendingServerOrderRef.current = serverSnapshot;
-                    }
+            try {
+                // Leer el mismo pedido: abrir la mesa aquí crearía un pedido vacío después de cobrar o cancelar.
+                const orderData = await api.getOrderById(currentOrderId);
+                if (!orderData || orderData.statut === 'finalisee') {
+                    if (!paymentUnfinishedRef.current) navigate('/ventes');
+                    return;
                 }
-                return;
+
+                // Con cambios sin guardar no se toca la pantalla: el próximo guardado los une con los de la otra tableta.
+                if (isOrderSynced() || (orderData.type === 'sur_place' && orderData.payment_status === 'paid')) {
+                    applyServerOrder(orderData);
+                }
+            } catch (error) {
+                // Un corte de red durante un refresco no debe sacar al mesero ni perder lo que está anotando.
+                console.error('Failed to refresh order', error);
             }
+        };
+
+        syncQueueRef.current = syncQueueRef.current.then(run, run);
+        return syncQueueRef.current;
+    }, [applyServerOrder, isOrderSynced, navigate]);
+
+    const fetchOrderData = useCallback(async () => {
+        if (!tableId) return;
+
+        try {
+            setLoading(true);
 
             const [orderData, productsData, categoriesData, ingredientsData] = await Promise.all([
-                api.createOrGetOrderByTableId(tableId),
+                canEdit ? api.createOrGetOrderByTableId(tableId) : findOpenOrderByTableId(tableId),
                 api.getProducts(),
                 api.getCategories(),
                 api.getIngredients(),
             ]);
-            serverOrderRef.current = cloneOrder(orderData);
-            setOrder(orderData);
-            orderRef.current = orderData;
-            updateSnapshotCache(currentItemsSnapshotCacheRef, orderData.items);
-            const originalSnapshot = cloneOrder(orderData);
-            setOriginalOrder(originalSnapshot);
-            originalOrderRef.current = originalSnapshot;
-            updateSnapshotCache(originalItemsSnapshotCacheRef, originalSnapshot.items);
+            if (!orderData) {
+                return;
+            }
+            applyServerOrder(orderData);
             setProducts(productsData);
             setCategories(categoriesData);
             setIngredients(ingredientsData);
-            pendingServerOrderRef.current = null;
         } catch (error) {
             console.error("Failed to load order data", error);
+            alert(errorMessage(error, 'No se pudo abrir el pedido.'));
             navigate('/ventes');
         } finally {
-            if (!isRefresh) setLoading(false);
+            setLoading(false);
         }
-    }, [isOrderSynced, navigate, tableId, updateSnapshotCache]);
+    }, [applyServerOrder, canEdit, navigate, tableId]);
 
     useEffect(() => {
-        // Charger les données initiales uniquement
-        // Le refresh automatique est désactivé pour éviter les conflits lors des modifications
         fetchOrderData();
     }, [fetchOrderData]);
-
-    useEffect(() => {
-        if (isOrderSynced()) {
-            applyPendingServerSnapshot();
-        }
-    }, [applyPendingServerSnapshot, isOrderSynced, order, originalOrder]);
 
     useEffect(() => {
         const unsubscribe = api.notifications.subscribe('orders_updated', () => {
@@ -329,11 +335,11 @@ const Commande: React.FC = () => {
                 return;
             }
 
-            fetchOrderData(true);
+            void refreshOrder();
         });
         return () => unsubscribe();
-    }, [fetchOrderData]);
-    
+    }, [refreshOrder]);
+
     const hasUnsentChanges = useMemo(() => !isOrderSynced(), [isOrderSynced, order, originalOrder]);
 
     const productQuantitiesInCart = useMemo(() => {
@@ -380,7 +386,7 @@ const Commande: React.FC = () => {
                 if (!ingredient) {
                     affected.push({
                         id: recipeItem.ingredient_id,
-                        name: 'Ingrédient indisponible',
+                        name: 'Ingrediente no disponible',
                         currentStock: 0,
                         minimumStock: 0,
                         unit: 'unite',
@@ -417,140 +423,130 @@ const Commande: React.FC = () => {
     
     type OrderItemsUpdater = OrderItem[] | ((items: OrderItem[]) => OrderItem[]);
 
-    useEffect(() => () => {
-        if (itemsSyncTimeoutRef.current !== null) {
-            window.clearTimeout(itemsSyncTimeoutRef.current);
-            itemsSyncTimeoutRef.current = null;
-        }
-    }, []);
-
-    const updateOrderItems = useCallback(async (
-        updater: OrderItemsUpdater,
-        options?: { isLocalUpdate?: boolean; removalSourceItems?: OrderItem[] }
-    ) => {
+    const updateLocalItems = useCallback((updater: OrderItemsUpdater) => {
         const currentOrder = orderRef.current;
-        if (!currentOrder) return;
+        if (!currentOrder || !canEdit) return;
 
-        const computeItems = (items: OrderItem[]) => typeof updater === 'function'
-            ? (updater as (prevItems: OrderItem[]) => OrderItem[])(items)
+        const items = typeof updater === 'function'
+            ? updater(currentOrder.items.map(item => ({ ...item })))
             : updater;
-
-        const optimisticSourceItemsBase = options?.isLocalUpdate
-            ? currentOrder.items
-            : options?.removalSourceItems ?? currentOrder.items;
-        const optimisticSourceItems = optimisticSourceItemsBase.map(item => ({ ...item }));
-        const optimisticItems = computeItems(optimisticSourceItems);
-        const optimisticOrder: Order = {
+        const nextOrder: Order = {
             ...currentOrder,
-            items: optimisticItems,
-            total: optimisticItems.reduce((acc, item) => acc + item.quantite * item.prix_unitaire, 0),
+            items,
+            ...resolveOrderTotals({ ...currentOrder, items, previousItems: currentOrder.items }),
         };
 
-        setOrder(optimisticOrder);
-        orderRef.current = optimisticOrder;
-        updateSnapshotCache(currentItemsSnapshotCacheRef, optimisticOrder.items);
+        orderRef.current = nextOrder;
+        setOrder(nextOrder);
+        updateSnapshotCache(currentItemsSnapshotCacheRef, nextOrder.items);
+    }, [canEdit, updateSnapshotCache]);
 
-        if (options?.isLocalUpdate) return;
+    /** Guarda lo que cambió en esta pantalla. Los platos de las otras tabletas se conservan. */
+    const syncItems = useCallback((options?: { silent?: boolean }): Promise<void> => {
+        const run = async () => {
+            const currentOrder = orderRef.current;
+            const serverOrder = serverOrderRef.current;
+            if (!canEdit || !currentOrder || !serverOrder || isOrderSynced()) return;
 
-        const runServerSync = async () => {
+            const sentItems = currentOrder.items.map(item => ({ ...item }));
+            const sentIds = new Set(sentItems.map(item => item.id));
+            const removedItemIds = serverOrder.items.filter(item => !sentIds.has(item.id)).map(item => item.id);
+
             try {
-                let baseOrder = pendingServerOrderRef.current ?? serverOrderRef.current ?? null;
-
-                if (!baseOrder) {
-                    const latestOrder = await api.getOrderById(currentOrder.id);
-                    if (latestOrder) {
-                        baseOrder = latestOrder;
-                        serverOrderRef.current = cloneOrder(latestOrder);
-                    } else {
-                        baseOrder = currentOrder;
-                    }
-                }
-
-                if (!baseOrder) {
-                    return;
-                }
-
-                // Utiliser directement l'état local actuel qui contient tous les changements accumulés
-                // au lieu de recalculer en appliquant l'updater sur une base obsolète
-                const finalItems = orderRef.current.items.map(item => ({ ...item }));
-                const removalSourceItems = options?.removalSourceItems ?? currentOrder.items;
-                const removedItemIds = removalSourceItems
-                    .filter(item => isPersistedItemId(item.id) && !finalItems.some(finalItem => finalItem.id === item.id))
-                    .map(item => item.id);
-
-                const requestSnapshot = createOrderItemsSnapshot(finalItems);
                 ignoreRealtimeRefreshUntilRef.current = Date.now() + 2000;
+                let keptItems: string[] = [];
                 const updatedOrder = await api.updateOrder(
                     currentOrder.id,
-                    {
-                        items: finalItems,
-                        removedItemIds,
-                    },
-                    { includeNotifications: false },
+                    { items: sentItems, baseItems: serverOrder.items, removedItemIds },
+                    { includeNotifications: false, onKeptItems: ids => { keptItems = ids; } },
                 );
-
-                const currentOrderSnapshot = getCachedSnapshot(orderRef.current?.items, currentItemsSnapshotCacheRef);
-
-                if (!areOrderItemSnapshotsEqual(currentOrderSnapshot, requestSnapshot)) {
-                    // Une réponse serveur peut arriver en retard pendant que l'utilisateur continue
-                    // d'ajouter/supprimer des articles. Dans ce cas, garder ce snapshot en "pending"
-                    // peut réinjecter un état obsolète (articles disparus/réapparus).
-                    // On met seulement à jour la référence serveur sans écraser l'état local courant.
-                    pendingServerOrderRef.current = null;
-                    serverOrderRef.current = cloneOrder(updatedOrder);
-                    return;
+                applyServerOrder(updatedOrder, sentItems);
+                if (keptItems.length > 0) {
+                    const started = updatedOrder.items.some(item => keptItems.includes(item.id) && cocinaYaEmpezo(item, updatedOrder));
+                    alert(started ? `${PLATO_EMPEZADO}.` : 'Un plato ya estaba en cocina y no se retiró. Revisa el pedido.');
                 }
-                setOrder(updatedOrder);
-                orderRef.current = updatedOrder;
-                updateSnapshotCache(currentItemsSnapshotCacheRef, updatedOrder.items);
-                const updatedOriginalSnapshot = cloneOrder(updatedOrder);
-                setOriginalOrder(updatedOriginalSnapshot);
-                originalOrderRef.current = updatedOriginalSnapshot;
-                updateSnapshotCache(originalItemsSnapshotCacheRef, updatedOriginalSnapshot.items);
-                serverOrderRef.current = cloneOrder(updatedOrder);
-                applyPendingServerSnapshot();
             } catch (error) {
                 console.error("Failed to update order:", error);
-                alert("Une erreur est survenue lors de la mise à jour de la commande.");
-                fetchOrderData(true);
+                // Lo que sí quedó guardado deja de estar pendiente: al repetir no se guarda dos veces.
+                const { baseItems: savedItems, keptItemIds = [] } = error as { baseItems?: OrderItem[]; keptItemIds?: string[] };
+                const keptMessage = keptItemIds.length > 0 ? 'Un plato que ya estaba en cocina no se retiró. ' : '';
+                if (savedItems) {
+                    const partialOrder = { ...serverOrder, items: savedItems };
+                    serverOrderRef.current = cloneOrder(partialOrder);
+                    originalOrderRef.current = cloneOrder(partialOrder);
+                    setOriginalOrder(originalOrderRef.current);
+                    updateSnapshotCache(originalItemsSnapshotCacheRef, originalOrderRef.current.items);
+                }
+                if (!options?.silent) {
+                    alert(`${errorMessage(error, 'No se pudo guardar el pedido.')}\n${keptMessage}Revisa el pedido antes de continuar.`);
+                } else if (keptMessage) {
+                    // El reintento ya no lo vuelve a decir.
+                    alert(`${keptMessage}Revisa el pedido.`);
+                }
+                void refreshOrder();
             }
         };
 
-        syncQueueRef.current = syncQueueRef.current.then(runServerSync, runServerSync);
-        await syncQueueRef.current;
-    }, [applyPendingServerSnapshot, fetchOrderData, updateSnapshotCache]);
+        syncQueueRef.current = syncQueueRef.current.then(run, run);
+        return syncQueueRef.current;
+    }, [applyServerOrder, canEdit, isOrderSynced, refreshOrder, updateSnapshotCache]);
+
+    const cancelScheduledSync = useCallback((): boolean => {
+        if (itemsSyncTimeoutRef.current === null) return false;
+        window.clearTimeout(itemsSyncTimeoutRef.current);
+        itemsSyncTimeoutRef.current = null;
+        return true;
+    }, []);
+
+    /** Guarda ya los cambios pendientes. Devuelve false si algo quedó sin guardar. */
+    const flushItemsSync = useCallback(async (): Promise<boolean> => {
+        cancelScheduledSync();
+        await syncItems();
+        return isOrderSynced();
+    }, [cancelScheduledSync, isOrderSynced, syncItems]);
 
     const scheduleItemsSync = useCallback((delay = 300) => {
-        if (itemsSyncTimeoutRef.current !== null) {
-            window.clearTimeout(itemsSyncTimeoutRef.current);
-        }
-
-        const effectiveDelay = delay > 0 ? delay : 1;
-
-        itemsSyncTimeoutRef.current = window.setTimeout(async () => {
+        cancelScheduledSync();
+        itemsSyncTimeoutRef.current = window.setTimeout(() => {
             itemsSyncTimeoutRef.current = null;
-            if (!orderRef.current) return;
+            void syncItems();
+        }, delay);
+    }, [cancelScheduledSync, syncItems]);
 
-            const snapshotItems = orderRef.current.items.map(item => ({ ...item }));
-            const removalSourceItems = serverOrderRef.current
-                ? serverOrderRef.current.items.map(item => ({ ...item }))
-                : snapshotItems.map(item => ({ ...item }));
+    const syncItemsRef = useRef(syncItems);
+    useEffect(() => {
+        syncItemsRef.current = syncItems;
+    }, [syncItems]);
 
-            await updateOrderItems(snapshotItems, { removalSourceItems });
-        }, effectiveDelay);
-    }, [updateOrderItems]);
+    // Al salir de la pantalla, lo último que se tocó se guarda de una vez.
+    useEffect(() => () => {
+        if (cancelScheduledSync()) void syncItemsRef.current({ silent: true });
+    }, [cancelScheduledSync]);
+
+    // Los cambios de las otras tabletas llegan aunque falle el aviso en vivo, y lo que no se pudo guardar se reintenta.
+    useEffect(() => {
+        const interval = window.setInterval(() => {
+            if (document.hidden || editingCommentIdRef.current !== null || itemsSyncTimeoutRef.current !== null) return;
+            void (isOrderSynced() ? refreshOrder() : syncItemsRef.current({ silent: true }));
+        }, REFRESH_INTERVAL_MS);
+        return () => window.clearInterval(interval);
+    }, [isOrderSynced, refreshOrder]);
+
+    useEffect(() => {
+        if (canEdit) void api.resumePendingStock();
+    }, [canEdit]);
 
     const applyLocalItemsUpdate = useCallback((updater: OrderItemsUpdater) => {
-        const currentOrder = orderRef.current;
-        if (!currentOrder) return;
+        if (!orderRef.current || !canEdit) return;
 
-        updateOrderItems(updater, { isLocalUpdate: true });
+        updateLocalItems(updater);
         scheduleItemsSync();
-    }, [scheduleItemsSync, updateOrderItems]);
+    }, [canEdit, scheduleItemsSync, updateLocalItems]);
 
     const handleProductSelection = useCallback((product: Product) => {
+        if (!canEdit) return;
         setSelectedProductForCustomization(product);
-    }, []);
+    }, [canEdit]);
 
     const handleQuickAddProduct = useCallback((product: Product) => {
         const defaultSelection: ItemCustomizationResult = {
@@ -561,7 +557,7 @@ const Commande: React.FC = () => {
         };
 
         applyLocalItemsUpdate(items =>
-            mergeProductIntoPendingItems(items, product, defaultSelection, generateTempId),
+            mergeProductIntoPendingItems(items, product, defaultSelection, nuevoUuid),
         );
     }, [applyLocalItemsUpdate]);
 
@@ -575,7 +571,7 @@ const Commande: React.FC = () => {
         }
 
         applyLocalItemsUpdate(items =>
-            mergeProductIntoPendingItems(items, selectedProductForCustomization, result, generateTempId),
+            mergeProductIntoPendingItems(items, selectedProductForCustomization, result, nuevoUuid),
         );
         setSelectedProductForCustomization(null);
     }, [applyLocalItemsUpdate, selectedProductForCustomization]);
@@ -615,13 +611,28 @@ const Commande: React.FC = () => {
         });
     }, [applyLocalItemsUpdate]);
 
+    const handleConfirmRemoveSent = useCallback(() => {
+        const itemIndex = orderRef.current?.items.findIndex(item => item.id === sentItemToRemove?.id) ?? -1;
+        setSentItemToRemove(null);
+        if (itemIndex >= 0) handleQuantityChange(itemIndex, -1);
+    }, [handleQuantityChange, sentItemToRemove]);
+
+    const removeSentMessage = (item: OrderItem): string => {
+        const unit = `1 ${item.nom_produit}`;
+        if (item.estado === 'enviado' && item.preparacion) {
+            return `La cocina ya está preparando este plato. Se quita ${unit} del pedido y la cocina verá el aviso «ANULADO».`;
+        }
+        if (order && cocinaYaEmpezo(item, order)) return `La cocina ya terminó este plato. Se quita ${unit} del pedido.`;
+        return `Se quita ${unit} del pedido y de la pantalla de la cocina.`;
+    };
+
     const handleCommentChange = useCallback((itemIndex: number, newComment: string) => {
         const currentOrder = orderRef.current;
         if (!currentOrder || !currentOrder.items[itemIndex]) return;
         
         const targetItemId = currentOrder.items[itemIndex].id;
         
-        updateOrderItems(items => {
+        updateLocalItems(items => {
             const actualIndex = items.findIndex(item => item.id === targetItemId);
             if (actualIndex === -1) return items;
             
@@ -632,7 +643,7 @@ const Commande: React.FC = () => {
                 itemToUpdate.quantite -= 1;
                 const newItemWithComment = {
                     ...itemToUpdate,
-                    id: generateTempId(),
+                    id: nuevoUuid(),
                     quantite: 1,
                     commentaire: newComment,
                 };
@@ -643,14 +654,13 @@ const Commande: React.FC = () => {
             }
 
             return updatedItems;
-        }, { isLocalUpdate: true });
-    }, [updateOrderItems]);
+        });
+    }, [updateLocalItems]);
 
-    const persistCommentChange = useCallback((itemIndex: number) => {
-        if (!orderRef.current) return;
-        updateOrderItems(orderRef.current.items.map(item => ({ ...item })));
+    const persistCommentChange = useCallback((_itemIndex: number) => {
         setEditingCommentId(null);
-    }, [updateOrderItems]);
+        void flushItemsSync();
+    }, [flushItemsSync]);
 
     const handleSendToKitchen = useCallback(async () => {
         if (!orderRef.current) return;
@@ -658,65 +668,61 @@ const Commande: React.FC = () => {
         setIsSendingToKitchen(true);
 
         try {
-            let latestOrder = orderRef.current;
-
-            while (latestOrder && latestOrder.items.some(item => item.estado === 'en_attente' && !isPersistedItemId(item.id))) {
-                await updateOrderItems(latestOrder.items.map(item => ({ ...item })));
-                latestOrder = orderRef.current;
+            if (!(await flushItemsSync())) {
+                throw new Error('Hay cambios sin guardar. Revisa la conexión e inténtalo de nuevo.');
             }
 
-            latestOrder = orderRef.current;
+            const latestOrder = orderRef.current;
             if (!latestOrder) return;
 
             const pendingItems = latestOrder.items.filter(item => item.estado === 'en_attente');
             if (pendingItems.length === 0) return;
 
-            const nonPersistedItems = pendingItems.filter(item => !isPersistedItemId(item.id));
-            if (nonPersistedItems.length > 0) {
-                console.warn('Des articles non persistés subsistent après synchronisation, envoi annulé.');
-                return;
-            }
-
             const itemsToSend = pendingItems.map(item => item.id);
 
             const updatedOrder = await api.sendOrderToKitchen(latestOrder.id, itemsToSend);
-            setOrder(updatedOrder);
-            orderRef.current = updatedOrder;
-            updateSnapshotCache(currentItemsSnapshotCacheRef, updatedOrder.items);
-            const syncedOriginal = cloneOrder(updatedOrder);
-            setOriginalOrder(syncedOriginal);
-            originalOrderRef.current = syncedOriginal;
-            updateSnapshotCache(originalItemsSnapshotCacheRef, syncedOriginal.items);
+            applyServerOrder(updatedOrder);
             navigate('/ventes');
         } catch (error) {
             console.error("Failed to send order to kitchen", error);
-            alert('Error al enviar a cocina.');
+            alert(errorMessage(error, 'Error al enviar a cocina.'));
         } finally {
             setIsSendingToKitchen(false);
         }
-    }, [navigate, updateOrderItems, updateSnapshotCache]);
+    }, [applyServerOrder, flushItemsSync, navigate]);
 
     const handleServeOrder = useCallback(async () => {
         if (!order) return;
         try {
-            const updatedOrder = await api.markOrderAsServed(order.id);
-            setOrder(updatedOrder);
-            orderRef.current = updatedOrder;
-            updateSnapshotCache(currentItemsSnapshotCacheRef, updatedOrder.items);
+            await flushItemsSync();
+            applyServerOrder(await api.markOrderAsServed(order.id), serverOrderRef.current?.items);
         } catch (error) {
             console.error("Failed to mark order as served", error);
+            alert(errorMessage(error, 'No se pudo marcar el pedido como entregado.'));
         }
-    }, [order, updateSnapshotCache]);
+    }, [applyServerOrder, flushItemsSync, order]);
     
     const handleFinalizeOrder = async (paymentMethod: Order['payment_method'], receiptFile?: File | null) => {
         if (!order) return;
+        // El total que está viendo el mesero: si otra tableta cambió la cuenta, no se cobra otro valor sin avisar.
+        const expectedTotal = order.total;
+        paymentUnfinishedRef.current = true;
         try {
+            if (!(await flushItemsSync())) {
+                throw new Error('Hay cambios sin guardar.');
+            }
+
             let receiptUrl = order.payment_receipt_url ?? undefined;
             
             // Only upload receipt if a file is provided
             if (receiptFile && receiptFile instanceof File) {
                 try {
-                    receiptUrl = await uploadPaymentReceipt(receiptFile, { orderId: order.id });
+                    // Al repetir el cobro no se sube otra vez el mismo comprobante.
+                    if (uploadedReceiptRef.current?.file !== receiptFile) {
+                        const url = await uploadPaymentReceipt(receiptFile, { orderId: order.id });
+                        uploadedReceiptRef.current = { file: receiptFile, url };
+                    }
+                    receiptUrl = uploadedReceiptRef.current.url;
                 } catch (uploadError) {
                     console.error("Failed to upload receipt", uploadError);
                     // Continue with finalization even if upload fails
@@ -724,15 +730,22 @@ const Commande: React.FC = () => {
                 }
             }
             
-            await api.finalizeOrder(order.id, paymentMethod, receiptUrl);
+            await api.finalizeOrder(order.id, paymentMethod, receiptUrl, { expectedTotal });
             navigate('/ventes');
         } catch (error) {
             console.error("Failed to finalize order", error);
-            alert('Error al finalizar el pedido. Inténtalo de nuevo.');
+            await refreshOrder();
+            // La ventana de pago se queda abierta y muestra el mensaje.
+            throw new Error(`${errorMessage(error, 'Error al finalizar el pedido.')}\nLa mesa sigue ocupada. Inténtalo de nuevo: la venta no se duplica.`);
         }
     };
     
     const handleExitAttempt = () => {
+        if (!canEdit) {
+            navigate('/ventes');
+            return;
+        }
+
         if (order && order.estado_cocina === 'no_enviado' && order.items.length > 0) {
             setExitConfirmOpen(true);
             return;
@@ -747,16 +760,20 @@ const Commande: React.FC = () => {
 
     const handleConfirmExit = async () => {
         try {
+            cancelScheduledSync();
+            await syncQueueRef.current;
+
             if (order && order.estado_cocina === 'no_enviado') {
-                await api.cancelUnsentTableOrder(order.id);
-            } else if (originalOrder && !isOrderSynced(originalOrder)) {
-                await updateOrderItems(originalOrder.items);
+                // Solo los platos que se ven aquí: los que otra tableta acaba de agregar se quedan en la mesa.
+                const knownItems = [...(orderRef.current?.items ?? []), ...(serverOrderRef.current?.items ?? [])];
+                await api.cancelUnsentTableOrder(order.id, { knownItemIds: knownItems.map(item => item.id) });
             }
+            navigate('/ventes');
         } catch (error) {
             console.error('Failed to cancel unsent order before exiting', error);
+            alert(errorMessage(error, 'No se pudo cancelar el pedido.'));
         } finally {
             setExitConfirmOpen(false);
-            navigate('/ventes');
         }
     };
 
@@ -798,11 +815,21 @@ const Commande: React.FC = () => {
 
     const hasPendingItems = useMemo(() => categorizedItems.pending.length > 0, [categorizedItems]);
 
-    if (loading) return <div className="text-center p-10 text-gray-800">Chargement de la commande...</div>;
-    if (!order) return <div className="text-center p-10 text-red-500">Pedido no encontrado.</div>;
+    if (loading) return <div className="text-center p-10 text-gray-800">Cargando el pedido...</div>;
+    if (!order) return (
+        <div className="text-center p-10 text-gray-800">
+            <p>{canEdit ? 'Pedido no encontrado.' : 'Esta mesa no tiene un pedido abierto.'}</p>
+            <button type="button" onClick={() => navigate('/ventes')} className="mt-4 ui-btn-secondary">Volver a las mesas</button>
+        </div>
+    );
 
     return (
         <>
+        {!canEdit && (
+            <p className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+                Solo lectura: tu perfil puede ver este pedido, pero no modificarlo.
+            </p>
+        )}
         <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,2.4fr)_minmax(0,1fr)] lg:items-start min-h-screen">
             {/* Menu Section */}
             <div className="flex h-full flex-col overflow-hidden">
@@ -823,13 +850,15 @@ const Commande: React.FC = () => {
 
             {/* Order Summary Section */}
             <div className="flex flex-col h-full">
-                <div className="lg:sticky lg:top-2">
+                <fieldset disabled={!canEdit} className={`min-w-0 lg:sticky lg:top-2 ${canEdit ? '' : 'opacity-75'}`}>
                     <OrderSummary
                         className="lg:h-full w-full"
                         categorizedItems={categorizedItems}
                         order={order}
                         total={order.total}
                         onQuantityChange={handleQuantityChange}
+                        onRemoveSentItem={canEdit && order.payment_status !== 'paid' ? setSentItemToRemove : undefined}
+                        canRemoveStarted={isAdmin}
                         onCommentChange={handleCommentChange}
                         onPersistComment={persistCommentChange}
                         onStartEditingComment={startEditingComment}
@@ -842,7 +871,7 @@ const Commande: React.FC = () => {
                         editingCommentId={editingCommentId}
                         ingredientNameMap={ingredientNameMap}
                     />
-                </div>
+                </fieldset>
             </div>
         </div>
         <ItemCustomizationModal
@@ -853,22 +882,40 @@ const Commande: React.FC = () => {
         />
         <PaymentModal
             isOpen={isPaymentModalOpen}
-            onClose={() => setIsPaymentModalOpen(false)}
+            onClose={() => {
+                paymentUnfinishedRef.current = false;
+                setIsPaymentModalOpen(false);
+            }}
             order={order}
             onFinalize={handleFinalizeOrder}
         />
         <Modal
+            isOpen={sentItemToRemove !== null}
+            onClose={() => setSentItemToRemove(null)}
+            title="¿Quitar este plato?"
+        >
+            <p className="text-gray-700">{sentItemToRemove && removeSentMessage(sentItemToRemove)}</p>
+            <div className="flex justify-end gap-4 mt-6">
+                <button onClick={() => setSentItemToRemove(null)} className="ui-btn-secondary">
+                    No, dejarlo
+                </button>
+                <button onClick={handleConfirmRemoveSent} className="ui-btn-danger">
+                    Sí, quitar
+                </button>
+            </div>
+        </Modal>
+        <Modal
             isOpen={isExitConfirmOpen}
             onClose={() => setExitConfirmOpen(false)}
-            title="Quitter sans envoyer ?"
+            title="¿Salir sin enviar?"
         >
             <p className="text-gray-700">Tienes artículos sin enviar a cocina. Si sales ahora se cancelarán. ¿Deseas continuar?</p>
             <div className="flex justify-end gap-4 mt-6">
                 <button onClick={() => setExitConfirmOpen(false)} className="ui-btn-secondary">
-                    Non, rester
+                    No, quedarme
                 </button>
                 <button onClick={handleConfirmExit} className="ui-btn-danger">
-                    Oui, quitter
+                    Sí, salir
                 </button>
             </div>
         </Modal>

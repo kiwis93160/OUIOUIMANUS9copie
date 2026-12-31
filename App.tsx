@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { getActiveCustomerOrder } from './services/customerOrderStorage';
-import useSiteContent from './hooks/useSiteContent';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { AvisoPedidosProvider } from './contexts/AvisoPedidosContext';
 import ProtectedLayout from './pages/ProtectedLayout';
-import Login from './pages/Login';
+import Acceso from './pages/Acceso';
 import Dashboard from './pages/Dashboard';
 import Ventes from './pages/Ventes';
 import Commande from './pages/Commande';
@@ -13,7 +12,6 @@ import ParaLlevar from './pages/ParaLlevar';
 import Ingredients from './pages/Ingredients';
 import Produits from './pages/Produits';
 import Promotions from './pages/Promotions';
-import CommandeClient from './pages/CommandeClient';
 import NotFound from './pages/NotFound';
 import ResumeVentes from './pages/ResumeVentes';
 import SiteCustomization from './pages/SiteCustomization';
@@ -32,7 +30,6 @@ const PROTECTED_ROUTES: ProtectedRouteConfig[] = [
   { path: '/para-llevar', permissionKey: '/para-llevar', Component: ParaLlevar },
   { path: '/ventes', permissionKey: '/ventes', Component: Ventes },
   { path: '/commande/:tableId', permissionKey: '/ventes', Component: Commande },
-  { path: '/cocina', permissionKey: '/cocina', Component: Cuisine },
   { path: '/resume-ventes', permissionKey: '/resume-ventes', Component: ResumeVentes },
   { path: '/ingredients', permissionKey: '/ingredients', Component: Ingredients },
   { path: '/produits', permissionKey: '/produits', Component: Produits },
@@ -61,7 +58,7 @@ const PrivateRoute: React.FC<{ children: React.ReactElement; permissionKey?: str
   }
 
   if (!role) {
-    return <Navigate to="/" replace />;
+    return <Navigate to="/login" replace />;
   }
 
   const permission = permissionKey ? role.permissions?.[permissionKey] : undefined;
@@ -81,28 +78,13 @@ const PrivateRoute: React.FC<{ children: React.ReactElement; permissionKey?: str
 
 const RootRoute: React.FC = () => {
   const { role, loading, logout } = useAuth();
-  const [, setActiveOrderId] = useState<string | null>(() => {
-    const order = getActiveCustomerOrder();
-    return order ? order.orderId : null;
-  });
-  const { content: siteContent } = useSiteContent();
-
-  useEffect(() => {
-    const checkActiveOrder = () => {
-      const order = getActiveCustomerOrder();
-      setActiveOrderId(order ? order.orderId : null);
-    };
-    window.addEventListener("storage", checkActiveOrder); // Listen for changes in localStorage
-    return () => window.removeEventListener("storage", checkActiveOrder);
-  }, []);
 
   if (loading) {
     return <LoadingScreen />;
   }
 
-  // If no role, show the public home page (Login component handles displaying tracker in Hero if active order)
   if (!role) {
-    return <Login />;
+    return <Navigate to="/login" replace />;
   }
 
   const redirectPath = getHomeRedirectPath(role);
@@ -122,8 +104,18 @@ const ProtectedAppShell: React.FC = () => (
 const AppRoutes: React.FC = () => (
   <Routes>
     <Route path="/" element={<RootRoute />} />
-    <Route path="/login" element={<Navigate to="/" replace />} />
-    <Route path="/commande-client" element={<CommandeClient />} />
+    <Route path="/login" element={<Acceso />} />
+    <Route path="/app.html" element={<Navigate to="/login" replace />} />
+
+    {/* Cuisine en plein écran, hors du cadre Layout : elle porte sa propre barre. */}
+    <Route
+      path="/cocina"
+      element={(
+        <PrivateRoute permissionKey="/cocina">
+          <Cuisine />
+        </PrivateRoute>
+      )}
+    />
 
     <Route element={<ProtectedAppShell />}>
       {PROTECTED_ROUTES.map(({ path, permissionKey, Component }) => (
@@ -147,9 +139,11 @@ const AppRoutes: React.FC = () => (
 const App: React.FC = () => {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <AvisoPedidosProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </AvisoPedidosProvider>
     </AuthProvider>
   );
 };

@@ -132,7 +132,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           className={formatButtonClassName}
           onClick={() => applyCommand('bold')}
-          aria-label="Mettre en gras"
+          aria-label="Poner en negrita"
         >
           <Bold className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -140,7 +140,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           className={formatButtonClassName}
           onClick={() => applyCommand('italic')}
-          aria-label="Mettre en italique"
+          aria-label="Poner en cursiva"
         >
           <Italic className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -148,13 +148,13 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           className={formatButtonClassName}
           onClick={() => applyCommand('strikeThrough')}
-          aria-label="Barrer"
+          aria-label="Tachar"
         >
           <Strikethrough className="h-4 w-4" aria-hidden="true" />
         </button>
         <label className="flex items-center gap-2 text-xs font-medium text-slate-500">
           <Palette className="h-4 w-4" aria-hidden="true" />
-          <span className="sr-only">Choisir une couleur</span>
+          <span className="sr-only">Elegir un color</span>
           <input
             type="color"
             className="h-8 w-8 cursor-pointer rounded-full border border-slate-200"
@@ -166,7 +166,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           className={formatButtonClassName}
           onClick={handleRemoveFormatting}
-          aria-label="Supprimer la mise en forme"
+          aria-label="Quitar el formato"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

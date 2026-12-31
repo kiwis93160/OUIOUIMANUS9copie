@@ -3,7 +3,6 @@ import type { PromotionVisuals } from './promotions';
 export interface Role {
   id: string;
   name: string;
-  pin?: string;
   homePage?: string;
   permissions: {
     [key: string]: 'editor' | 'readonly' | 'none';
@@ -201,6 +200,9 @@ export interface OnlineOrderingSettings {
   supportPhoneNumber: string;
   confirmationWhatsappNumber: string;
   reportWhatsappNumber: string;
+  paymentKey?: string;
+  paymentHolder?: string;
+  cashEnabled?: boolean;
 }
 
 export interface SiteContent {
@@ -342,17 +344,20 @@ export interface Category {
   nom: string;
 }
 
-export type TableStatus = 'libre' | 'en_cuisine' | 'para_entregar' | 'para_pagar';
+/** `sin_pedir`: hay clientes sentados y todavía no se ha enviado nada a cocina. Solo se calcula; no se guarda en la base. */
+export type TableStatus = 'libre' | 'sin_pedir' | 'en_cuisine' | 'para_entregar' | 'para_pagar';
 
 export interface Table {
   id: string;
   nom: string;
   capacite: number;
-  statut: 'libre' | 'en_cuisine' | 'para_entregar' | 'para_pagar';
+  statut: TableStatus;
   commandeId?: string;
   couverts?: number;
   estado_cocina?: Order['estado_cocina'];
   date_envoi_cuisine?: number;
+  /** Cuándo se abrió el pedido: desde cuándo está sentada la mesa. */
+  date_creation?: number;
   readyOrdersCount?: number;
 }
 
@@ -364,7 +369,9 @@ export interface OrderItem {
   quantite: number;
   excluded_ingredients: string[]; // Ingredient IDs
   commentaire: string;
-  estado: 'en_attente' | 'enviado' | 'annule';
+  estado: 'en_attente' | 'enviado' | 'listo' | 'annule';
+  /** Avance que marca la cocina. Vacío: todavía no lo empezó. */
+  preparacion?: 'en_curso' | 'hecho';
   date_envoi?: number; // timestamp
   selected_extras?: SelectedProductExtraOption[];
   addedAt?: number; // timestamp used to keep cart order stable
@@ -372,11 +379,13 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
+  numero?: number; // Número del día que ven el cliente, la caja y la cocina
+  domicilio?: number; // Domicilio cobrado, incluido en el total
   type: 'sur_place' | 'a_emporter' | 'pedir_en_linea';
   table_id?: string;
   table_nom?: string;
   couverts: number;
-  statut: 'en_cours' | 'finalisee' | 'pendiente_validacion';
+  statut: 'en_cours' | 'finalisee' | 'pendiente_validacion' | 'rechazado';
   estado_cocina: 'no_enviado' | 'recibido' | 'listo' | 'servido' | 'entregada';
   date_creation: number; // timestamp
   date_envoi_cuisine?: number; // timestamp
@@ -441,6 +450,8 @@ export interface DashboardStats {
     periodEnd: string;
     ventesPeriode: number;
     ventesPeriodePrecedente: number;
+    /** Parte de las ventas del periodo que corresponde a domicilios. */
+    domiciliosPeriode?: number;
     beneficePeriode: number;
     beneficePeriodePrecedente: number;
     clientsPeriode: number;
@@ -489,6 +500,8 @@ export interface DailyReport {
     clientsEnLigne: number;
     panierMoyen: number;
     ventesDuJour: number;
+    /** Parte de las ventas del día que corresponde a domicilios. */
+    totalDomicilios?: number;
     totalPromotionsApplied: number;
   soldProducts: SoldProductsByCategory[];
   extraIngredientsUsage: IngredientUsageStat[];

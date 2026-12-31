@@ -1,54 +1,74 @@
-import React, { useEffect, useState, useCallback, useMemo, Dispatch, SetStateAction } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { api } from '../services/api';
-import { Order, OrderItem, WeeklySchedule } from '../types';
+import { Order, OrderItem } from '../types';
 import { Clock, Eye, User, MapPin, Phone, PlusCircle, Store, Truck } from 'lucide-react';
 import Modal from '../components/Modal';
 import OrderTimer from '../components/OrderTimer';
 import { getOrderUrgencyStyles, getOrderUrgencyToneClasses } from '../utils/orderUrgency';
 import { formatCurrencyCOP } from '../utils/formatIntegerAmount';
-import useSiteContent, { DEFAULT_SITE_CONTENT } from '../hooks/useSiteContent';
+import { numeroPedido } from '../utils/numeroPedido';
+import { comprobanteComoImagen } from '../utils/comprobante';
+import { PAYMENTS_PERMISSION_KEY } from '../constants';
+import { useAuth } from '../contexts/AuthContext';
 import useOnlineOrderingSchedules from '../hooks/useOnlineOrderingSchedules';
 import { isWithinWeeklySchedule } from '../utils/weeklyScheduleUtils';
 import { createIngredientNameMap, mapIngredientIdsToNames, type IngredientNameMap } from '../utils/ingredientNames';
 
-type PhoneConfigKey = 'support' | 'confirmation' | 'report';
+type PaymentMethod = NonNullable<Order['payment_method']>;
+type TakeawayPayment = { method?: PaymentMethod; received?: boolean };
 
-const PHONE_CONFIG_METADATA: Record<PhoneConfigKey, { title: string; description: string; placeholder: string; helper: string }> = {
-    support: {
-        title: 'Número WhatsApp del restaurante en el tracker de pedido',
-        description: 'Visible para el cliente en el seguimiento del pedido para poder contactar al restaurante.',
-        placeholder: 'Ej.: +57 323 809 0562',
-        helper: 'Usa el formato internacional incluyendo el indicativo del país.',
-    },
-    confirmation: {
-        title: 'Número WhatsApp para confirmación de pedidos en línea',
-        description: 'Se utiliza para enviar automáticamente el resumen cuando el cliente confirma su pedido.',
-        placeholder: 'Ej.: 573238090562',
-        helper: 'Asegúrate de que este número tenga WhatsApp activo para recibir los mensajes.',
-    },
-    report: {
-        title: 'Número WhatsApp para el reporte diario',
-        description: 'Recibirás el reporte diario del restaurante en este número de WhatsApp.',
-        placeholder: 'Ej.: 573238090562',
-        helper: 'Puedes dejarlo vacío si no quieres recibir reportes diarios.',
-    },
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+    efectivo: 'Efectivo',
+    transferencia: 'Transferencia',
+    tarjeta: 'Tarjeta',
 };
 
-const PHONE_CONFIG_ORDER: PhoneConfigKey[] = ['support', 'confirmation', 'report'];
+const Comprobante: React.FC<{ url: string }> = ({ url }) => {
+    const [falla, setFalla] = useState(false);
+    const imagen = comprobanteComoImagen(url);
+    return (
+        <>
+            {imagen && !falla ? (
+                <img src={imagen} alt="Comprobante" onError={() => setFalla(true)} className="w-full h-auto rounded-md" />
+            ) : (
+                <p className="text-center text-gray-500">No se puede mostrar aquí. Abre el archivo.</p>
+            )}
+            <a href={url} target="_blank" rel="noopener noreferrer" className="ui-btn-secondary mt-3 w-full">Abrir el archivo</a>
+        </>
+    );
+};
 
-type ConfigFeedback = { message: string; tone: 'success' | 'error' };
+const ReadErrorNotice: React.FC<{ message: string; onReload: () => void }> = ({ message, onReload }) => (
+    <div role="alert" className="mt-3 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700 sm:flex-row sm:items-center sm:justify-between">
+        <span>{message}</span>
+        <button type="button" onClick={onReload} className="ui-btn-secondary">Recargar</button>
+    </div>
+);
 
 
 const TakeawayCard: React.FC<{
     order: Order,
-    onValidate?: (orderId: string) => void,
-    onDeliver?: (orderId: string) => void,
+    onValidate?: (orderId: string, payment: TakeawayPayment) => void,
+    onDeliver?: (orderId: string, payment: TakeawayPayment) => void,
+    onReject?: (orderId: string) => void,
     isProcessing?: boolean,
+    canEdit: boolean,
+    puedePagos: boolean,
     ingredientNameMap?: IngredientNameMap,
-}> = ({ order, onValidate, onDeliver, isProcessing, ingredientNameMap }) => {
+}> = ({ order, onValidate, onDeliver, onReject, isProcessing, canEdit, puedePagos, ingredientNameMap }) => {
     const [isReceiptVisible, setIsReceiptVisible] = useState(false);
+    const [isRejecting, setIsRejecting] = useState(false);
+    const [chosenMethod, setChosenMethod] = useState<PaymentMethod | null>(null);
 
-    const displayName = order.table_nom || `Pedido #${order.id.slice(-6)}`;
+    const isPaid = order.payment_status === 'paid';
+    const showValidate = Boolean(onValidate) && order.statut === 'pendiente_validacion';
+    // Los pedidos en línea se pagan por transferencia; la lista permite corregirlo.
+    const paymentMethod = chosenMethod ?? order.payment_method ?? (showValidate ? 'transferencia' : undefined);
+    const showReject = Boolean(onReject) && showValidate && puedePagos && canEdit;
+    const showDeliver = Boolean(onDeliver) && order.estado_cocina === 'listo';
+    const showPaymentChoice = puedePagos && canEdit && (showValidate || (showDeliver && !isPaid));
+
+    const displayName = order.table_nom || `Pedido ${numeroPedido(order)}`;
     const timerStart = order.date_envoi_cuisine || order.date_creation;
     const urgencyStyles = getOrderUrgencyStyles(timerStart);
     const urgencyTone = getOrderUrgencyToneClasses(timerStart);
@@ -108,8 +128,8 @@ const TakeawayCard: React.FC<{
                 <header className="border-b border-gray-200 px-5 pt-3 pb-2">
                     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                         <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center justify-between gap-2">
-                                <h4 className="truncate text-base font-semibold leading-tight text-gray-900 sm:text-lg md:text-xl">{displayName}</h4>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                                <h4 className="text-base font-semibold leading-tight text-gray-900 sm:text-lg md:text-xl">{displayName}</h4>
                                 {onlineOrderMode && (
                                     <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold ${onlineOrderMode.classes}`}>
                                         <onlineOrderMode.icon size={12} />
@@ -223,7 +243,7 @@ const TakeawayCard: React.FC<{
                         {showPromotionDetails && (
                             <section className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 bg-emerald-50 px-3 py-2 text-sm text-emerald-900 shadow-sm">
                                 {hasAppliedPromotions && (
-                                    <ul className="space-y-0.5" aria-label="Promotions">
+                                    <ul className="space-y-0.5" aria-label="Promociones">
                                         {order.applied_promotions!.map(promotion => {
                                             const promoCode = typeof promotion.config === 'object' && promotion.config !== null
                                                 ? (promotion.config as Record<string, unknown>).promo_code
@@ -236,7 +256,7 @@ const TakeawayCard: React.FC<{
                                                 >
                                                     <div className="flex items-center justify-between gap-3">
                                                         <p className="font-medium leading-tight">
-                                                            {promotion.name}{promoCode ? ` (Code: ${promoCode})` : ''}
+                                                            {promotion.name}{promoCode ? ` (Código: ${promoCode})` : ''}
                                                         </p>
                                                         <p className="text-sm font-semibold text-emerald-700 whitespace-nowrap">
                                                             -{formatCurrencyCOP(promotion.discount_amount || 0)}
@@ -254,37 +274,72 @@ const TakeawayCard: React.FC<{
                             <span>Total</span>
                             <span className="text-lg sm:text-xl text-gray-900">{formatCurrencyCOP(order.total)}</span>
                         </div>
+                        <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm">
+                            <span>Pago: {order.payment_method ? PAYMENT_METHOD_LABELS[order.payment_method] : 'Sin definir'}</span>
+                            <span className={isPaid ? 'text-emerald-700' : 'text-amber-700'}>{isPaid ? 'Recibido' : 'Pendiente'}</span>
+                        </div>
                     </div>
                 </div>
 
                 <footer className="border-t border-gray-200 px-5 pb-5 pt-4">
                     {(onValidate || onDeliver) && (
                         <div className="space-y-2">
-                            <button
-                                onClick={() => setIsReceiptVisible(true)}
-                                className="w-full ui-btn ui-btn-secondary"
-                                type="button"
-                            >
-                                <Eye size={16} className={urgencyStyles.icon} /> {order.receipt_url ? 'Ver comprobante' : 'Comprobante no disponible'}
-                            </button>
-                            {onValidate && order.statut === 'pendiente_validacion' && (
+                            {puedePagos && (
                                 <button
-                                    onClick={() => onValidate(order.id)}
-                                    disabled={isProcessing}
-                                    className="w-full ui-btn ui-btn-info uppercase"
+                                    onClick={() => setIsReceiptVisible(true)}
+                                    className="w-full ui-btn ui-btn-secondary"
                                     type="button"
                                 >
-                                    {isProcessing ? 'Validando...' : 'Validar'}
+                                    <Eye size={16} className={urgencyStyles.icon} /> {order.receipt_url ? 'Ver comprobante' : 'Comprobante no disponible'}
                                 </button>
                             )}
-                            {onDeliver && order.estado_cocina === 'listo' && (
+                            {showPaymentChoice && (
+                                <label className="block text-sm font-medium text-gray-700">
+                                    Medio de pago
+                                    <select
+                                        value={paymentMethod ?? ''}
+                                        onChange={event => setChosenMethod(event.target.value as PaymentMethod)}
+                                        disabled={isProcessing}
+                                        className="mt-1 ui-select w-full"
+                                    >
+                                        <option value="" disabled>Elige el medio de pago</option>
+                                        {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map(method => (
+                                            <option key={method} value={method}>{PAYMENT_METHOD_LABELS[method]}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                            {showValidate && (
+                                <p className="text-center text-sm font-semibold text-gray-900">Total a recibir: {formatCurrencyCOP(order.total)}</p>
+                            )}
+                            {showValidate && (
                                 <button
-                                    onClick={() => onDeliver(order.id)}
-                                    disabled={isProcessing}
-                                    className="w-full ui-btn ui-btn-success uppercase"
+                                    onClick={() => onValidate?.(order.id, { method: paymentMethod, received: true })}
+                                    disabled={isProcessing || !canEdit || !paymentMethod}
+                                    className="w-full ui-btn ui-btn-info uppercase disabled:cursor-not-allowed disabled:opacity-60"
                                     type="button"
                                 >
-                                    {isProcessing ? 'Procesando...' : 'Entregar'}
+                                    {isProcessing ? 'Validando...' : 'Pago recibido, enviar a cocina'}
+                                </button>
+                            )}
+                            {showReject && (
+                                <button
+                                    onClick={() => setIsRejecting(true)}
+                                    disabled={isProcessing}
+                                    className="w-full ui-btn ui-btn-secondary text-red-700"
+                                    type="button"
+                                >
+                                    Rechazar
+                                </button>
+                            )}
+                            {showDeliver && (
+                                <button
+                                    onClick={() => onDeliver?.(order.id, isPaid ? {} : { method: paymentMethod, received: true })}
+                                    disabled={isProcessing || !canEdit || (!isPaid && !paymentMethod)}
+                                    className="w-full ui-btn ui-btn-success uppercase disabled:cursor-not-allowed disabled:opacity-60"
+                                    type="button"
+                                >
+                                    {isProcessing ? 'Procesando...' : isPaid ? 'Entregar' : 'Cobrar y entregar'}
                                 </button>
                             )}
                         </div>
@@ -292,30 +347,44 @@ const TakeawayCard: React.FC<{
                 </footer>
             </div>
             {isReceiptVisible && (
-                <div className="absolute inset-0 z-50 flex items-start justify-center">
-                    <div className="absolute inset-0 bg-black/50" onClick={() => setIsReceiptVisible(false)} />
-                    <div className="relative w-full h-full bg-white rounded-xl shadow-2xl overflow-hidden flex flex-col">
-                        <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 bg-gray-50">
-                            <h3 className="text-sm font-semibold text-gray-900">Comprobante de pago</h3>
-                            <button
-                                onClick={() => setIsReceiptVisible(false)}
-                                className="text-gray-500 hover:text-gray-700 transition"
-                                type="button"
-                            >
-                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
+                <Modal isOpen onClose={() => setIsReceiptVisible(false)} title="Comprobante de pago">
+                    {/* Ancho fijo: la ventana no depende del tamaño de la foto que mande el cliente. */}
+                    <div className="w-[30rem] max-w-full">
+                        <p className="mb-3 text-center text-gray-700">
+                            Pedido {numeroPedido(order)}{order.clientInfo?.nom ? ` · ${order.clientInfo.nom}` : ''}
+                            <span className="block text-2xl font-bold text-gray-900">Total: {formatCurrencyCOP(order.total)}</span>
+                        </p>
+                        {order.receipt_url ? (
+                            <Comprobante url={order.receipt_url} />
+                        ) : (
+                            <p className="text-center text-gray-500">No se proporcionó comprobante.</p>
+                        )}
+                    </div>
+                </Modal>
+            )}
+            {isRejecting && showReject && (
+                <Modal isOpen onClose={() => setIsRejecting(false)} title="¿Rechazar este pedido?">
+                    <div className="w-[30rem] max-w-full space-y-4 text-gray-700">
+                        <p className="text-center">
+                            Pedido {numeroPedido(order)}{order.clientInfo?.nom ? ` · ${order.clientInfo.nom}` : ''}
+                            <span className="block text-2xl font-bold text-gray-900">Total: {formatCurrencyCOP(order.total)}</span>
+                        </p>
+                        <p>El cliente verá que no pudimos aceptarlo y lo que se descontó vuelve al inventario. No se puede deshacer.</p>
+                        {order.receipt_url && (
+                            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 font-medium text-amber-800">
+                                Este cliente envió un comprobante. Revisa primero la cuenta: si el dinero llegó, no lo rechaces.
+                            </p>
+                        )}
+                        <div className="flex flex-col gap-2 sm:flex-row-reverse">
+                            <button type="button" onClick={() => onReject?.(order.id)} disabled={isProcessing} className="ui-btn ui-btn-danger flex-1">
+                                {isProcessing ? 'Rechazando...' : 'Sí, rechazar'}
+                            </button>
+                            <button type="button" onClick={() => setIsRejecting(false)} disabled={isProcessing} className="ui-btn ui-btn-secondary flex-1">
+                                Cancelar
                             </button>
                         </div>
-                        <div className="flex-1 overflow-auto p-4">
-                            {order.receipt_url ? (
-                                <img src={order.receipt_url} alt="Comprobante" className="w-full h-auto rounded-md" />
-                            ) : (
-                                <p className="text-center text-gray-500">No se proporcionó comprobante.</p>
-                            )}
-                        </div>
                     </div>
-                </div>
+                </Modal>
             )}
         </div>
     );
@@ -327,18 +396,11 @@ const ParaLlevar: React.FC = () => {
     const [readyOrders, setReadyOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(true);
     const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
-    const { content: siteContent, loading: siteContentLoading, updateContent } = useSiteContent();
-    const { schedule: weeklySchedule, updateSchedule, loading: scheduleLoading } = useOnlineOrderingSchedules();
-    const [savingSchedule, setSavingSchedule] = useState(false);
-    const [scheduleFeedback, setScheduleFeedback] = useState<ConfigFeedback | null>(null);
-    const [contactFeedback, setContactFeedback] = useState<ConfigFeedback | null>(null);
+    const { role } = useAuth();
+    const canEdit = role?.permissions?.['/para-llevar'] === 'editor';
+    const puedePagos = role?.permissions?.[PAYMENTS_PERMISSION_KEY] === 'editor';
+    const { schedule: weeklySchedule, loading: scheduleLoading, error: scheduleError, refresh: refreshSchedule } = useOnlineOrderingSchedules();
     const [now, setNow] = useState(() => new Date());
-    const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
-    const [isContactModalOpen, setIsContactModalOpen] = useState(false);
-    const [draftSupportPhone, setDraftSupportPhone] = useState('');
-    const [draftConfirmationPhone, setDraftConfirmationPhone] = useState('');
-    const [draftReportPhone, setDraftReportPhone] = useState('');
-    const [savingContactConfig, setSavingContactConfig] = useState(false);
     const [ingredientNameMap, setIngredientNameMap] = useState<IngredientNameMap>({});
 
     useEffect(() => {
@@ -351,45 +413,6 @@ const ParaLlevar: React.FC = () => {
         const interval = window.setInterval(updateNow, 60000);
         return () => window.clearInterval(interval);
     }, []);
-
-    const daysOfWeek: Array<{ key: keyof WeeklySchedule; label: string }> = [
-        { key: 'monday', label: 'Lundi' },
-        { key: 'tuesday', label: 'Mardi' },
-        { key: 'wednesday', label: 'Mercredi' },
-        { key: 'thursday', label: 'Jeudi' },
-        { key: 'friday', label: 'Vendredi' },
-        { key: 'saturday', label: 'Samedi' },
-        { key: 'sunday', label: 'Dimanche' },
-    ];
-
-    const [editingSchedule, setEditingSchedule] = useState<WeeklySchedule | null>(null);
-    const [editingSupportPhone, setEditingSupportPhone] = useState('');
-    const [editingWhatsappPhone, setEditingWhatsappPhone] = useState('');
-    const [editingReportWhatsappPhone, setEditingReportWhatsappPhone] = useState('');
-    const draftPhoneState: Record<PhoneConfigKey, { value: string; setter: Dispatch<SetStateAction<string>> }> = {
-        support: { value: draftSupportPhone, setter: setDraftSupportPhone },
-        confirmation: { value: draftConfirmationPhone, setter: setDraftConfirmationPhone },
-        report: { value: draftReportPhone, setter: setDraftReportPhone },
-    };
-
-    useEffect(() => {
-        if (weeklySchedule && !editingSchedule) {
-            setEditingSchedule(weeklySchedule);
-        }
-    }, [weeklySchedule, editingSchedule]);
-
-    useEffect(() => {
-        if (!siteContent) {
-            setEditingSupportPhone(DEFAULT_SITE_CONTENT.onlineOrdering.supportPhoneNumber);
-            setEditingWhatsappPhone(DEFAULT_SITE_CONTENT.onlineOrdering.confirmationWhatsappNumber);
-            setEditingReportWhatsappPhone(DEFAULT_SITE_CONTENT.onlineOrdering.reportWhatsappNumber);
-            return;
-        }
-
-        setEditingSupportPhone(siteContent.onlineOrdering.supportPhoneNumber ?? '');
-        setEditingWhatsappPhone(siteContent.onlineOrdering.confirmationWhatsappNumber ?? '');
-        setEditingReportWhatsappPhone(siteContent.onlineOrdering.reportWhatsappNumber ?? '');
-    }, [siteContent]);
 
     useEffect(() => {
         let isMounted = true;
@@ -410,17 +433,6 @@ const ParaLlevar: React.FC = () => {
         };
     }, []);
 
-    const resolvedContent = siteContent ?? DEFAULT_SITE_CONTENT;
-    const phoneDisplayValues = useMemo<Record<PhoneConfigKey, string>>(() => ({
-        support: editingSupportPhone.trim(),
-        confirmation: editingWhatsappPhone.trim(),
-        report: editingReportWhatsappPhone.trim(),
-    }), [editingReportWhatsappPhone, editingSupportPhone, editingWhatsappPhone]);
-    const configuredPhonesCount = useMemo(
-        () => PHONE_CONFIG_ORDER.filter((type) => Boolean(phoneDisplayValues[type])).length,
-        [phoneDisplayValues],
-    );
-
     const isCurrentlyOnline = useMemo(() => {
         return isWithinWeeklySchedule(weeklySchedule, now);
     }, [weeklySchedule, now]);
@@ -433,7 +445,7 @@ const ParaLlevar: React.FC = () => {
     }, [now, weeklySchedule]);
 
     const scheduleStatusLabel = useMemo(() => {
-        if (siteContentLoading || scheduleLoading) {
+        if (scheduleLoading) {
             return 'Cargando horarios...';
         }
 
@@ -453,99 +465,7 @@ const ParaLlevar: React.FC = () => {
         }
 
         return `Hoy: ${startTime} - ${endTime}`;
-    }, [scheduleLoading, siteContentLoading, todaySchedule]);
-
-    const handleScheduleSubmit = useCallback(async () => {
-        if (!editingSchedule) {
-            return;
-        }
-
-        setSavingSchedule(true);
-        setScheduleFeedback(null);
-        try {
-            await updateSchedule(editingSchedule);
-            setScheduleFeedback({ message: 'Horarios actualizados con éxito.', tone: 'success' });
-            setIsScheduleModalOpen(false);
-        } catch (error) {
-            console.error('Failed to update online ordering schedule', error);
-            const message = error instanceof Error ? error.message : 'No fue posible actualizar la configuración.';
-            setScheduleFeedback({ message, tone: 'error' });
-        } finally {
-            setSavingSchedule(false);
-        }
-    }, [
-        editingSchedule,
-        updateSchedule,
-    ]);
-
-    const openContactModal = useCallback(() => {
-        setDraftSupportPhone(editingSupportPhone);
-        setDraftConfirmationPhone(editingWhatsappPhone);
-        setDraftReportPhone(editingReportWhatsappPhone);
-        setIsContactModalOpen(true);
-    }, [editingReportWhatsappPhone, editingSupportPhone, editingWhatsappPhone]);
-
-    const closeContactModal = useCallback(() => {
-        setIsContactModalOpen(false);
-        setDraftSupportPhone('');
-        setDraftConfirmationPhone('');
-        setDraftReportPhone('');
-    }, []);
-
-    const handleOpenContactModal = useCallback(() => {
-        setDraftSupportPhone(editingSupportPhone);
-        setDraftConfirmationPhone(editingWhatsappPhone);
-        setDraftReportPhone(editingReportWhatsappPhone);
-        setIsContactModalOpen(true);
-    }, [editingReportWhatsappPhone, editingSupportPhone, editingWhatsappPhone]);
-
-    const handleCloseContactModal = useCallback(() => {
-        setIsContactModalOpen(false);
-        setDraftSupportPhone('');
-        setDraftConfirmationPhone('');
-        setDraftReportPhone('');
-    }, []);
-
-    const handleSaveContactConfig = useCallback(async () => {
-        setSavingContactConfig(true);
-        setContactFeedback(null);
-        try {
-            const trimmedSupport = draftSupportPhone.trim();
-            const trimmedConfirmation = draftConfirmationPhone.trim();
-            const trimmedReport = draftReportPhone.trim();
-
-            const nextContent = {
-                ...resolvedContent,
-                onlineOrdering: {
-                    ...resolvedContent.onlineOrdering,
-                    supportPhoneNumber: trimmedSupport,
-                    confirmationWhatsappNumber: trimmedConfirmation,
-                    reportWhatsappNumber: trimmedReport,
-                },
-            };
-
-            await updateContent(nextContent);
-
-            setEditingSupportPhone(trimmedSupport);
-            setEditingWhatsappPhone(trimmedConfirmation);
-            setEditingReportWhatsappPhone(trimmedReport);
-            setContactFeedback({ message: 'Números de contacto actualizados con éxito.', tone: 'success' });
-            handleCloseContactModal();
-        } catch (error) {
-            console.error('Failed to update contact phone numbers', error);
-            const message = error instanceof Error ? error.message : 'No fue posible guardar los números de contacto.';
-            setContactFeedback({ message, tone: 'error' });
-        } finally {
-            setSavingContactConfig(false);
-        }
-    }, [
-        handleCloseContactModal,
-        draftConfirmationPhone,
-        draftReportPhone,
-        draftSupportPhone,
-        resolvedContent,
-        updateContent,
-    ]);
+    }, [scheduleLoading, todaySchedule]);
 
     const fetchOrders = useCallback(async () => {
         // Don't set loading to true on refetches for a smoother experience
@@ -571,29 +491,44 @@ const ParaLlevar: React.FC = () => {
         };
     }, [fetchOrders]);
     
-    const handleValidate = async (orderId: string) => {
+    const handleValidate = async (orderId: string, payment: TakeawayPayment) => {
         if (processingOrderId) return; // Prevent multiple actions at once
         setProcessingOrderId(orderId);
         try {
-            await api.validateTakeawayOrder(orderId);
+            await api.validateTakeawayOrder(orderId, payment);
             await fetchOrders(); // Refresh immediately after action
         } catch (error: any) {
             console.error("Failed to validate order:", error);
-            alert(`No se pudo validar el pedido: ${error.message}`);
+            alert(error?.message ?? 'No se pudo validar el pedido.');
         } finally {
             setProcessingOrderId(null);
         }
     };
     
-    const handleDeliver = async (orderId: string) => {
+    const handleReject = async (orderId: string) => {
         if (processingOrderId) return; // Prevent multiple actions at once
         setProcessingOrderId(orderId);
         try {
-            await api.markTakeawayAsDelivered(orderId);
+            await api.rejectTakeawayOrder(orderId);
+        } catch (error) {
+            console.error("Failed to reject order:", error);
+            alert(error instanceof Error ? error.message : 'No se pudo rechazar el pedido.');
+        } finally {
+            await fetchOrders(); // La lista muestra lo que quedó en la base, también si algo falló.
+            setProcessingOrderId(null);
+        }
+    };
+
+    const handleDeliver = async (orderId: string, payment: TakeawayPayment) => {
+        if (processingOrderId) return; // Prevent multiple actions at once
+        setProcessingOrderId(orderId);
+        try {
+            await api.markTakeawayAsDelivered(orderId, payment);
             await fetchOrders(); // Refresh immediately after action
         } catch (error) {
             console.error("Failed to mark order as delivered:", error);
-            alert('Ocurrió un error al finalizar el pedido.');
+            const detail = error instanceof Error ? error.message : 'Error desconocido';
+            alert(`${detail}\nEl pedido sigue en la lista: inténtalo de nuevo.`);
         } finally {
             setProcessingOrderId(null);
         }
@@ -601,8 +536,16 @@ const ParaLlevar: React.FC = () => {
 
     if (loading) return <div className="text-gray-700">Cargando pedidos para llevar...</div>;
 
+    // Sin permiso de pagos solo se entregan pedidos ya pagados.
+    const visibleReady = puedePagos ? readyOrders : readyOrders.filter(order => order.payment_status === 'paid');
+
     return (
         <div className="space-y-5">
+            {!canEdit && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+                    Solo lectura: tu perfil puede ver los pedidos, pero no modificarlos.
+                </p>
+            )}
             <div className="rounded-2xl border border-gray-200 bg-white shadow-sm p-[10px] sm:p-[10px]">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-2.5">
@@ -616,19 +559,6 @@ const ParaLlevar: React.FC = () => {
                             </p>
                         </div>
                     </div>
-                    <div className="flex w-full flex-col items-stretch gap-1.5 sm:w-auto sm:items-end">
-                        {scheduleFeedback && (
-                            <div
-                                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                                    scheduleFeedback.tone === 'success'
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                        : 'border-red-200 bg-red-50 text-red-700'
-                                }`}
-                            >
-                                {scheduleFeedback.message}
-                            </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
                             <span
                                 className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] ${
                                     isCurrentlyOnline
@@ -639,187 +569,13 @@ const ParaLlevar: React.FC = () => {
                                 <span className={`h-2 w-2 rounded-full ${isCurrentlyOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                                 {isCurrentlyOnline ? 'Abierto' : 'Cerrado'}
                             </span>
-                            <button
-                                onClick={() => setIsScheduleModalOpen(true)}
-                                className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow transition hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-                                type="button"
-                            >
-                                Configurar horarios
-                            </button>
-                        </div>
-                    </div>
                 </div>
-
+                {scheduleError && <ReadErrorNotice message={scheduleError} onReload={refreshSchedule} />}
             </div>
 
-            <div className="rounded-2xl border border-gray-200 bg-white shadow-sm p-[10px] sm:p-[10px]">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-                            <Phone size={20} />
-                        </div>
-                        <div>
-                            <h2 className="text-base font-semibold text-gray-900">Configuración de contactos</h2>
-                            <p className="text-sm text-gray-500">Gestiona los números que usan tus clientes y tu equipo.</p>
-                        </div>
-                    </div>
-                    <div className="flex w-full flex-col items-stretch gap-1.5 sm:w-auto sm:items-end">
-                        {contactFeedback && (
-                            <div
-                                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                                    contactFeedback.tone === 'success'
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                        : 'border-red-200 bg-red-50 text-red-700'
-                                }`}
-                            >
-                                {contactFeedback.message}
-                            </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
-                            <span
-                                className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] ${
-                                    configuredPhonesCount === PHONE_CONFIG_ORDER.length
-                                        ? 'bg-emerald-100 text-emerald-700'
-                                        : 'bg-amber-100 text-amber-700'
-                                }`}
-                            >
-                                <span
-                                    className={`h-2 w-2 rounded-full ${
-                                        configuredPhonesCount === PHONE_CONFIG_ORDER.length ? 'bg-emerald-500' : 'bg-amber-500'
-                                    }`}
-                                />
-                                {configuredPhonesCount === 0
-                                    ? 'Sin números'
-                                    : `${configuredPhonesCount}/${PHONE_CONFIG_ORDER.length} configurados`}
-                            </span>
-                            <button
-                                onClick={handleOpenContactModal}
-                                className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow transition hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-                                type="button"
-                            >
-                                Configurar contactos
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <Modal isOpen={isScheduleModalOpen} onClose={() => setIsScheduleModalOpen(false)} title="Configuración de horarios" size="xs">
-                <div className="space-y-1.5">
-                    {daysOfWeek.map(({ key, label }) => (
-                        <div key={key} className="rounded border border-gray-200 bg-gray-50 p-1.5">
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                                <h3 className="text-xs font-semibold text-gray-900">{label}</h3>
-                                <label className="flex items-center gap-1">
-                                    <input
-                                        type="checkbox"
-                                        checked={editingSchedule?.[key]?.closed ?? false}
-                                        onChange={(e) => editingSchedule && setEditingSchedule({
-                                            ...editingSchedule,
-                                            [key]: { ...editingSchedule[key], closed: e.target.checked }
-                                        })}
-                                        className="h-3 w-3 rounded border-gray-300 text-blue-600 focus:ring-1 focus:ring-blue-500"
-                                    />
-                                    <span className="text-[10px] text-gray-700">Cerrado</span>
-                                </label>
-                            </div>
-                            {editingSchedule && !editingSchedule[key].closed && (
-                                <div className="flex gap-1.5">
-                                    <label className="flex flex-col gap-0.5 flex-1">
-                                        <span className="text-[9px] font-medium text-gray-600">Apertura</span>
-                                        <input
-                                            type="time"
-                                            value={editingSchedule[key].startTime}
-                                            onChange={(e) => setEditingSchedule({
-                                                ...editingSchedule,
-                                                [key]: { ...editingSchedule[key], startTime: e.target.value }
-                                            })}
-                                            className="w-full rounded border border-gray-300 bg-white px-1.5 py-0.5 text-[11px] text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/30"
-                                        />
-                                    </label>
-                                    <label className="flex flex-col gap-0.5 flex-1">
-                                        <span className="text-[9px] font-medium text-gray-600">Cierre</span>
-                                        <input
-                                            type="time"
-                                            value={editingSchedule[key].endTime}
-                                            onChange={(e) => setEditingSchedule({
-                                                ...editingSchedule,
-                                                [key]: { ...editingSchedule[key], endTime: e.target.value }
-                                            })}
-                                            className="w-full rounded border border-gray-300 bg-white px-1.5 py-0.5 text-[11px] text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/30"
-                                        />
-                                    </label>
-                                </div>
-                            )}
-                        </div>
-                    ))}
-                    <div className="flex justify-end gap-1.5 pt-2 border-t border-gray-200">
-                        <button
-                            onClick={() => setIsScheduleModalOpen(false)}
-                            className="rounded border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50"
-                            type="button"
-                        >
-                            Cancelar
-                        </button>
-                        <button
-                            onClick={handleScheduleSubmit}
-                            disabled={savingSchedule}
-                            className="rounded bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
-                            type="button"
-                        >
-                            {savingSchedule ? 'Guardando...' : 'Guardar'}
-                        </button>
-                    </div>
-                </div>
-            </Modal>
-
-            <Modal
-                isOpen={isContactModalOpen}
-                onClose={handleCloseContactModal}
-                title="Configurar números de contacto"
-                size="xs"
-            >
-                <div className="space-y-4">
-                    {PHONE_CONFIG_ORDER.map((type) => {
-                        const meta = PHONE_CONFIG_METADATA[type];
-                        const { value, setter } = draftPhoneState[type];
-                        return (
-                            <label key={type} className="flex flex-col gap-1 rounded border border-gray-200 bg-gray-50 p-2">
-                                <span className="text-[11px] font-semibold text-gray-700">{meta.title}</span>
-                                <p className="text-[11px] text-gray-500 leading-relaxed">{meta.description}</p>
-                                <input
-                                    type="tel"
-                                    value={value}
-                                    onChange={(e) => setter(e.target.value)}
-                                    className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1 text-sm text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/30"
-                                    placeholder={meta.placeholder}
-                                />
-                                <span className="text-[10px] text-gray-500">{meta.helper}</span>
-                            </label>
-                        );
-                    })}
-                    <div className="flex justify-end gap-1.5 border-t border-gray-200 pt-2">
-                        <button
-                            onClick={handleCloseContactModal}
-                            className="rounded border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50"
-                            type="button"
-                        >
-                            Cancelar
-                        </button>
-                        <button
-                            onClick={handleSaveContactConfig}
-                            disabled={savingContactConfig}
-                            className="rounded bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
-                            type="button"
-                        >
-                            {savingContactConfig ? 'Guardando...' : 'Guardar'}
-                        </button>
-                    </div>
-                </div>
-            </Modal>
-
-            <div className="mt-6 grid grid-cols-1 gap-8 md:grid-cols-2">
+            <div className={`mt-6 grid grid-cols-1 gap-8 ${puedePagos ? 'md:grid-cols-2' : ''}`}>
                 {/* Column for validation */}
+                {puedePagos && (
                 <div className="bg-gray-100 p-4 rounded-xl">
                     <h2 className="text-lg sm:text-xl font-bold mb-4 text-center text-blue-700">Pendientes de validación ({pendingOrders.length})</h2>
                     <div className="space-y-4">
@@ -828,23 +584,29 @@ const ParaLlevar: React.FC = () => {
                                 key={order.id}
                                 order={order}
                                 onValidate={handleValidate}
+                                onReject={handleReject}
                                 isProcessing={processingOrderId === order.id}
+                                canEdit={canEdit}
+                                puedePagos={puedePagos}
                                 ingredientNameMap={ingredientNameMap}
                             />
                         )) : <p className="text-center text-gray-500 py-8">No hay pedidos para validar.</p>}
                     </div>
                 </div>
+                )}
 
                 {/* Column for ready orders */}
                 <div className="bg-gray-100 p-4 rounded-xl">
-                    <h2 className="text-lg sm:text-xl font-bold mb-4 text-center text-green-700">Pedidos listos ({readyOrders.length})</h2>
-                    <div className="space-y-4">
-                        {readyOrders.length > 0 ? readyOrders.map(order => (
+                    <h2 className="text-lg sm:text-xl font-bold mb-4 text-center text-green-700">Pedidos listos ({visibleReady.length})</h2>
+                    <div className={puedePagos ? 'space-y-4' : 'grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3'}>
+                        {visibleReady.length > 0 ? visibleReady.map(order => (
                             <TakeawayCard
                                 key={order.id}
                                 order={order}
                                 onDeliver={handleDeliver}
                                 isProcessing={processingOrderId === order.id}
+                                canEdit={canEdit}
+                                puedePagos={puedePagos}
                                 ingredientNameMap={ingredientNameMap}
                             />
                         )) : <p className="text-center text-gray-500 py-8">No hay pedidos listos.</p>}

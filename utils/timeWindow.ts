@@ -48,7 +48,7 @@ export const isWithinSchedule = (
 
 export const formatScheduleWindow = (
   schedule: OnlineOrderingSchedule,
-  locale: string = 'fr-FR',
+  locale: string = 'es-CO',
 ): string => {
   const formatter = new Intl.DateTimeFormat(locale, {
     hour: '2-digit',

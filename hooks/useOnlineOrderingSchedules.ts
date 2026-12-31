@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { WeeklySchedule, DailySchedule } from '../types';
 import { api } from '../services/api';
 
@@ -11,6 +11,9 @@ const DEFAULT_SCHEDULE: WeeklySchedule = {
   saturday: { startTime: '11:00', endTime: '23:00', closed: false },
   sunday: { startTime: '11:00', endTime: '23:00', closed: false },
 };
+
+const SCHEDULE_UNREADABLE_MESSAGE =
+  'No pudimos leer los horarios guardados. Para no borrarlos, no se pueden cambiar hasta recargarlos.';
 
 let cachedSchedule: WeeklySchedule | null = null;
 
@@ -27,25 +30,32 @@ const useOnlineOrderingSchedules = (): UseOnlineOrderingSchedulesResult => {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const readSucceededRef = useRef(false);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
       const remote = await api.getOnlineOrderingSchedules();
       const resolved = remote ?? DEFAULT_SCHEDULE;
       cachedSchedule = resolved;
+      readSucceededRef.current = true;
       setSchedule(resolved);
       setError(null);
     } catch (err) {
       console.error('Failed to fetch online ordering schedules', err);
-      cachedSchedule = DEFAULT_SCHEDULE;
-      setSchedule(DEFAULT_SCHEDULE);
-      setError(err instanceof Error ? err.message : 'Impossible de charger les horaires.');
+      readSucceededRef.current = false;
+      setSchedule((current: WeeklySchedule | null) => current ?? DEFAULT_SCHEDULE);
+      setError(SCHEDULE_UNREADABLE_MESSAGE);
     } finally {
       setLoading(false);
     }
   }, []);
 
   const updateSchedule = useCallback(async (newSchedule: WeeklySchedule) => {
+    if (!readSucceededRef.current) {
+      throw new Error(SCHEDULE_UNREADABLE_MESSAGE);
+    }
+
     const updated = await api.updateOnlineOrderingSchedules(newSchedule);
     setSchedule(updated);
     cachedSchedule = updated;

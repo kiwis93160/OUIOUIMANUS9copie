@@ -1,0 +1,11 @@
+/* Lo que la maqueta no tenía: agotado, avisos del envío, enlaces de WhatsApp y la llave de pago. Usa las variables de panel.css. */
+.bt:disabled{cursor:default;filter:saturate(.35);opacity:.8;justify-content:center!important}.bt:disabled:active,.mas:disabled:active{transform:none}
+.mas:disabled{cursor:default}.mas:disabled .flor{opacity:.62}.mas:disabled>span{max-width:4.6em;font:700 15px/1.05 var(--txt);text-align:center}.ago .tc img{filter:saturate(.45)}
+.o-b:disabled{cursor:default!important;opacity:.62}.o-b:disabled:active{transform:none}.o-b:disabled span:only-child{margin:auto}
+.o-panel a.o-b{text-decoration:none}
+.o-avi{display:grid;gap:10px;margin-bottom:12px;padding:12px 14px;border-radius:var(--o-r);background:var(--o-sf);font-size:15px}.o-avi .o-lk{justify-self:start}.o-panel .o-avi .o-b.s{background:var(--o-bg);border:1px solid var(--o-ln)}
+.o-nm small.o-ago{color:var(--o-er,#c21f10);font-weight:600}.o-nota{font-size:14px;color:var(--o-tx2)}
+.o-sigue{grid-template-columns:1fr auto;margin-bottom:12px}.o-modo.uno{grid-template-columns:1fr}
+.o-llave{overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+.o-seg>h2{overflow-wrap:anywhere;min-width:0}.o-seg{grid-template-columns:minmax(0,1fr)}
+.pie-d a{color:inherit;text-underline-offset:3px;display:inline-block;padding:10px 12px 10px 0;margin:-10px 0}

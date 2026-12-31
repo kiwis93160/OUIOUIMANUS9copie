@@ -1,6 +1,8 @@
 import { LayoutDashboard, Package, Armchair, Soup, UtensilsCrossed, ShoppingBag, AreaChart, Brush, Percent } from 'lucide-react';
 
 export const SITE_CUSTOMIZER_PERMISSION_KEY = '/site-customizer';
+/** Ver y confirmar los pagos de los pedidos en línea. No es una página: solo la lleva el administrador. */
+export const PAYMENTS_PERMISSION_KEY = '/pagos';
 
 export const NAV_LINKS = [
   { name: 'Panel', href: '/dashboard', icon: LayoutDashboard, permissionKey: '/dashboard' },

@@ -1,302 +1,213 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Promotion, Order, OrderItem } from '../types/index';
-import { PromotionConfig } from '../types/promotions';
+import type { Order } from '../types';
 
+const base = vi.hoisted(() => ({ publicas: [] as any[], codigo: null as any, fail: false, products: [] as any[] }));
 
-// Mock the entire supabaseClient module
 vi.mock('../services/supabaseClient', () => ({
   supabase: {
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          lte: vi.fn(() => ({
-            or: vi.fn(() => ({
-              order: vi.fn(() => Promise.resolve({ data: [], error: null })),
-            })),
-          })),
-          maybeSingle: vi.fn(() => Promise.resolve({ data: null, error: null })),
-          limit: vi.fn(() => Promise.resolve({ data: [], error: null })),
-        })),
-        order: vi.fn(() => ({
-          eq: vi.fn(() => ({
-            or: vi.fn(() => ({
-              maybeSingle: vi.fn(() => Promise.resolve({ data: null, error: null })),
-              limit: vi.fn(() => Promise.resolve({ data: [], error: null })),
-            })),
-            maybeSingle: vi.fn(() => Promise.resolve({ data: null, error: null })),
-            limit: vi.fn(() => Promise.resolve({ data: [], error: null })),
-          })),
-          limit: vi.fn(() => Promise.resolve({ data: [], error: null })),
-        })),
-      })),
-    })),
+    from: (table: string) => {
+      const q: any = {
+        select: () => q,
+        order: () => q,
+        then: (resolve: (v: unknown) => unknown) =>
+          Promise.resolve({ data: table === 'products' ? base.products : [], error: null }).then(resolve),
+      };
+      return q;
+    },
+    rpc: async (name: string) => {
+      if (base.fail) return { data: null, error: { message: 'sin red' } };
+      if (name === 'promociones_publicas') return { data: base.publicas, error: null };
+      return { data: base.codigo ? { ok: true, mensaje: 'Código aplicado.', promocion: base.codigo } : { ok: false, mensaje: 'no' }, error: null };
+    },
   },
 }));
 
-// Mock data
-const mockOrder: Order = {
-  id: 'order-123',
-  items: [
-    {
-      id: 'item-1',
-      produitRef: 'quillero-1',
-      nom_produit: 'Quillero',
-      prix_unitaire: 30000,
-      quantite: 2,
-      excluded_ingredients: [],
-      commentaire: '',
-      estado: 'en_attente',
-    },
+import { applyPromotionsToOrder } from '../services/promotionsApi';
+import { promotionsForProduct } from '../hooks/useProductPromotions';
+import { calcula, normaliza } from '../utils/promociones.js';
+import {
+  Catalog, PromotionForm, buildRow, describeRow, emptyForm, exampleFor, formFromPromotion, fromBogotaInput, normalizeCode,
+  toBogotaInput, validateForm,
+} from '../components/promotions/promotionForm';
+
+const catalog: Catalog = {
+  categories: [{ id: 'tacos', name: 'Tacos' }, { id: 'bebidas', name: 'Bebidas' }],
+  products: [
+    { id: 'chiqui', name: 'Chiqui', price: 18000, categoryId: 'tacos', available: true },
+    { id: 'porky', name: 'Porky', price: 24000, categoryId: 'tacos', available: true },
+    { id: 'papas', name: 'Papas', price: 9000, categoryId: 'bebidas', available: true },
   ],
-  subtotal: 60000,
-  total: 60000,
-  clientInfo: {
-    nom: 'Test Client',
-    telephone: '1234567890',
-  },
-  order_type: 'pedir_en_linea',
-  payment_method: 'efectivo',
-  status: 'pending',
-  created_at: new Date().toISOString(),
-  updated_at: new Date().toISOString(),
 };
 
-const mockPromotion2x1: Promotion = {
-  id: 'promo-2x1',
-  name: '2x1 en Quilleros',
-  description: 'Compra uno y lleva otro gratis',
-  active: true,
-  start_date: new Date('2025-01-01').toISOString(),
-  end_date: null,
-  conditions: {},
-  config: {
-    discount_type: 'buy_x_get_y',
-    discount_value: 0,
-    applies_to: 'products',
-    product_ids: ['quillero-1'],
-    buy_x_get_y_config: {
-      buy_quantity: 1,
-      get_quantity: 1,
-      product_ids: ['quillero-1'],
-      category_ids: [],
-    },
-  } as PromotionConfig,
-  priority: 1,
-  stackable: true,
-  usage_limit: null,
-  usage_count: 0,
-  created_at: new Date().toISOString(),
-  updated_at: new Date().toISOString(),
-};
+// 29 de diciembre de 2026 es martes. Las horas son de Colombia.
+const martes = Date.parse('2026-12-29T19:00:00-05:00');
+const miercoles = Date.parse('2026-12-30T19:00:00-05:00');
 
-describe('New Promotion Logic Tests', () => {
-  describe('calculatePromotionDiscount', () => {
-    it('should correctly calculate a 2x1 promotion for a specific product', () => {
-      const discount = promotionsApi.calculatePromotionDiscount(mockPromotion2x1, mockOrder);
-      expect(discount).toBe(30000);
-    });
+const form = (changes: Partial<PromotionForm>): PromotionForm => ({ ...emptyForm(), ...changes });
+const row = (changes: Partial<PromotionForm>) => ({ id: 'p', ...buildRow(form(changes), catalog), status: 'active' });
 
-    it('should return 0 if the 2x1 promotion conditions are not met', () => {
-      const orderWithOneItem: Order = {
-        ...mockOrder,
-        items: [
-          {
-            id: 'item-1',
-            produitRef: 'quillero-1',
-            nom_produit: 'Quillero',
-            prix_unitaire: 30000,
-            quantite: 1,
-            excluded_ingredients: [],
-            commentaire: '',
-            estado: 'en_attente',
-          },
-        ],
-        subtotal: 30000,
-        total: 30000,
-      };
-      const discount = promotionsApi.calculatePromotionDiscount(mockPromotion2x1, orderWithOneItem);
-      expect(discount).toBe(0);
-    });
+const cart = (promociones: any[], extra: Record<string, unknown> = {}) =>
+  calcula({
+    ahora: martes, entrega: 'domicilio', domicilio: 8000,
+    productos: [{ producto: 'chiqui', categoria: 'tacos', precio: 18000, cantidad: 4, valor: 72000 }],
+    formulas: 0, articulos: 4, regalos: [{ producto: 'papas', nombre: 'Papas', precio: 9000 }],
+    promociones, codigo: '', cliente: null, ...extra,
+  });
+
+describe('la ventana guarda filas que el cálculo entiende', () => {
+  it('2x1 del martes en una categoría', () => {
+    const promo = row({ categoryIds: ['tacos'], days: [2] });
+    expect(validateForm(form({ categoryIds: ['tacos'], days: [2] }))).toBeNull();
+    expect(promo.discount).toEqual({ type: 'percentage', value: 100, applies_to: 'categories', category_ids: ['tacos'] });
+    expect(promo.name).toBe('2x1 en Tacos los martes');
+    expect(normaliza(promo)).toMatchObject({ modo: 'lleva', lleva: 2, gratis: 1, dias: [2] });
+    expect(cart([promo]).descuento).toBe(36000);
+    expect(cart([promo], { ahora: miercoles }).descuento).toBe(0);
+  });
+
+  it('código de porcentaje, escrito como lo guarda la base', () => {
+    const promo = row({ type: 'promo_code', code: '  martes10 ', value: '10' });
+    expect(promo.conditions).toEqual({ promo_code: 'MARTES10' });
+    expect(cart([promo]).descuento).toBe(0);
+    expect(cart([promo], { codigo: 'martes10' }).descuento).toBe(7200);
+    expect(normalizeCode(' ñandú ')).toBe('ñANDú');
+  });
+
+  it('domicilio gratis desde un monto, sin pedir valor', () => {
+    const promo = row({ type: 'free_shipping', min: '70000' });
+    expect(promo.discount).toEqual({ type: 'percentage', value: 100, applies_to: 'shipping' });
+    expect(cart([promo])).toMatchObject({ envio: 0, envio_gratis: true, total: 72000 });
+    expect(cart([row({ type: 'free_shipping', min: '80000' })]).envio).toBe(8000);
+  });
+
+  it('producto de regalo', () => {
+    const promo = row({ type: 'free_product', productIds: ['papas'], min: '70000' });
+    expect(cart([promo]).regalo).toMatchObject({ producto: 'papas', precio: 9000 });
+  });
+
+  it('pesos, monto mínimo y happy hour', () => {
+    expect(cart([row({ type: 'fixed_amount', value: '5000' })]).descuento).toBe(5000);
+    expect(cart([row({ type: 'threshold', value: '10', min: '70000' })]).descuento).toBe(7200);
+    const happy = row({ type: 'happy_hour', value: '50', from: '18:00', to: '20:00' });
+    expect(cart([happy]).descuento).toBe(36000);
+    expect(cart([happy], { ahora: Date.parse('2026-12-29T20:00:00-05:00') }).descuento).toBe(0);
+  });
+
+  it('no deja guardar lo que el sitio no sabría aplicar', () => {
+    expect(validateForm(form({}))).toContain('Elige al menos un producto');
+    expect(validateForm(form({ type: 'free_product' }))).toContain('regala');
+    expect(validateForm(form({ type: 'percentage', value: '150' }))).toContain('100');
+    expect(validateForm(form({ type: 'promo_code', value: '10' }))).toContain('código');
+    expect(validateForm(form({ type: 'threshold', value: '10' }))).toContain('monto');
+    expect(validateForm(form({ type: 'combo' }))).toContain('Combo');
+    expect(validateForm(form({ type: 'percentage', value: '10', appliesTo: 'categories' }))).toContain('categoría');
+    expect(validateForm(form({ type: 'percentage', value: '10', from: '25:00' }))).toContain('no sabría aplicar');
+  });
+
+  it('no deja repetir un código', () => {
+    const other = { ...row({ type: 'promo_code', code: 'HOLA', value: '10', name: 'Saludo' }), id: 'otra' };
+    expect(validateForm(form({ type: 'promo_code', code: 'hola', value: '5' }), [other])).toContain('Saludo');
+    expect(validateForm(form({ type: 'promo_code', code: 'hola', value: '5' }), [other], 'otra')).toBeNull();
   });
 });
 
-// Mocks for new tests
-const mockOrderPercentage: Order = {
-  id: 'order-percentage',
-  items: [
-    {
-      id: 'item-1',
-      produitRef: 'prod-a',
-      nom_produit: 'Product A',
-      prix_unitaire: 10000,
-      quantite: 2,
-      excluded_ingredients: [],
-      commentaire: '',
-      estado: 'en_attente',
-    },
-    {
-      id: 'item-2',
-      produitRef: 'prod-b',
-      nom_produit: 'Product B',
-      prix_unitaire: 25000,
-      quantite: 1,
-      excluded_ingredients: [],
-      commentaire: '',
-      estado: 'en_attente',
-    },
-  ],
-  subtotal: 45000,
-  total: 45000,
-  clientInfo: { nom: 'Test', telephone: '123' },
-  order_type: 'pedir_en_linea',
-  payment_method: 'efectivo',
-  status: 'pending',
-  created_at: new Date().toISOString(),
-  updated_at: new Date().toISOString(),
-};
-
-const mockPromotionPercentage: Promotion = {
-  id: 'promo-percentage',
-  name: '10% off total',
-  active: true,
-  config: {
-    discount_type: 'percentage',
-    discount_value: 10,
-    applies_to: 'total',
-    promo_code: 'STACKED10',
-  } as PromotionConfig,
-  priority: 2,
-  stackable: true,
-} as Promotion;
-
-const mockPromotionFixed: Promotion = {
-  id: 'promo-fixed',
-  name: '5000 off',
-  active: true,
-  config: {
-    discount_type: 'fixed_amount',
-    discount_value: 5000,
-    applies_to: 'total',
-  } as PromotionConfig,
-  priority: 1,
-  stackable: true,
-} as Promotion;
-
-describe("Comprehensive Promotion Logic Tests", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe('fechas en hora de Colombia', () => {
+  it('lo que se escribe se guarda con -05:00 y vuelve igual', () => {
+    const stored = fromBogotaInput('2026-12-29T18:00')!;
+    expect(stored).toBe('2026-12-29T18:00:00-05:00');
+    expect(Date.parse(stored)).toBe(Date.parse('2026-12-29T23:00:00Z'));
+    expect(toBogotaInput(stored)).toBe('2026-12-29T18:00');
   });
 
-  describe('Percentage Promotions', () => {
-    it('should apply a 10% discount to the total order', () => {
-      const discount = promotionsApi.calculatePromotionDiscount(mockPromotionPercentage, mockOrderPercentage, mockOrderPercentage.subtotal);
-      expect(discount).toBe(4500); // 10% of 45000
-    });
+  it('una fecha guardada en hora universal se muestra en hora de Colombia', () => {
+    expect(toBogotaInput('2026-12-29T23:00:00.000Z')).toBe('2026-12-29T18:00');
+    expect(toBogotaInput('2026-12-29', true)).toBe('2026-12-29T23:59');
   });
 
-  describe('Fixed Amount Promotions', () => {
-    it('should apply a fixed discount of 5000', () => {
-      const discount = promotionsApi.calculatePromotionDiscount(mockPromotionFixed, mockOrderPercentage);
-      expect(discount).toBe(5000);
-    });
-  });
-
-  describe('Stackable Promotions', () => {
-    it('should stack a percentage and a fixed promotion', async () => {
-      const tempOrder: Order = {
-        ...mockOrderPercentage,
-        promo_code: 'STACKED10',
-      };
-
-      // Mock fetchActivePromotions to return the percentage promotion
-      vi.spyOn(promotionsApi, 'fetchActivePromotions').mockResolvedValue([mockPromotionPercentage]);
-      // Mock fetchPromotionByCode to return the fixed promotion
-      vi.spyOn(promotionsApi, 'fetchPromotionByCode').mockResolvedValue(mockPromotionFixed);
-
-      const updatedOrder = await promotionsApi.applyPromotionsToOrder(tempOrder);
-
-      // The percentage discount (4500) is applied to the initial subtotal (45000).
-      // The fixed discount (5000) is then applied to the subtotal after the percentage discount (45000 - 4500 = 40500).
-      // So, the total discount should be 4500 + 5000 = 9500.
-      // The final total should be 45000 - 9500 = 35500.
-      expect(updatedOrder.total_discount).toBe(9500);
-      expect(updatedOrder.total).toBe(35500);
-    });
+  it('editar y guardar varias veces no mueve las fechas', () => {
+    let promo: any = row({ type: 'percentage', value: '10', start: '2026-12-29T18:00', end: '2026-12-29T22:00' });
+    for (let i = 0; i < 3; i++) promo = { id: 'p', ...buildRow(formFromPromotion(promo), catalog) };
+    expect(promo.conditions.start_date).toBe('2026-12-29T18:00:00-05:00');
+    expect(promo.conditions.end_date).toBe('2026-12-29T22:00:59-05:00');
+    expect(cart([promo], { ahora: Date.parse('2026-12-29T17:59:00-05:00') }).descuento).toBe(0);
+    expect(cart([promo], { ahora: Date.parse('2026-12-29T22:00:00-05:00') }).descuento).toBe(7200);
+    expect(cart([promo], { ahora: Date.parse('2026-12-29T22:01:00-05:00') }).descuento).toBe(0);
   });
 });
 
+describe('filas antiguas', () => {
+  it('se leen con sus nombres de antes y se guardan limpias', () => {
+    const old = {
+      id: 'vieja', name: 'Vieja', type: 'buy_x_get_y', status: 'active', priority: 3,
+      conditions: { time_range: { start_time: '18:00', end_time: '22:00' }, usage_limit: 5, order_types: ['pedir_en_linea'] },
+      discount: { buy_x_get_y_config: { buy_quantity: 1, get_quantity: 1, product_ids: ['chiqui'] } },
+    };
+    const saved = buildRow(formFromPromotion(old), catalog);
+    expect(saved.conditions).toEqual({
+      buy_quantity: 1, get_quantity: 1, max_uses_total: 5, order_types: ['domicilio'], hours_of_day: { start: '18:00', end: '22:00' },
+    });
+    expect(cart([{ ...saved, id: 'vieja', status: 'active' }]).descuento).toBe(36000);
+  });
+});
 
+describe('textos para el gerente', () => {
+  it('describe y da un ejemplo calculado, aunque hoy no sea el día', () => {
+    const built = buildRow(form({ categoryIds: ['tacos'], days: [2], from: '18:00', to: '22:00' }), catalog);
+    expect(describeRow(built, catalog)).toBe('2x1 en Tacos los martes de 6:00 p. m. a 10:00 p. m.');
+    expect(exampleFor(built, catalog)).toEqual({ items: '2 × Porky + domicilio', before: 56000, after: 32000, gift: null });
+  });
+});
 
+describe('promotionsForProduct', () => {
+  const product = { id: 'chiqui', categoria_id: 'tacos' };
+  const rows: any[] = [row({ categoryIds: ['tacos'], days: [2] })];
 
-// Nouveaux tests pour la logique de promotion révisée
+  it('solo cuando vale y para su categoría', () => {
+    expect(promotionsForProduct(rows, product, martes)).toHaveLength(1);
+    expect(promotionsForProduct(rows, product, martes)[0]!.config).toMatchObject({ buy_quantity: 2, get_quantity: 1 });
+    expect(promotionsForProduct(rows, product, miercoles)).toHaveLength(0);
+    expect(promotionsForProduct(rows, { id: 'papas', categoria_id: 'bebidas' }, martes)).toHaveLength(0);
+  });
+});
 
-import * as promotionsApi from '../services/promotionsApi';
+describe('applyPromotionsToOrder', () => {
+  const order = (changes: Partial<Order> = {}): Order => ({
+    id: 'o1', type: 'pedir_en_linea', couverts: 1, statut: 'en_cours', estado_cocina: 'non_envoye' as any,
+    date_creation: martes, payment_status: 'unpaid', total: 36000, shipping_cost: 8000,
+    items: [{ id: 'i1', produitRef: 'chiqui', nom_produit: 'Chiqui', prix_unitaire: 20000, quantite: 2, excluded_ingredients: [], commentaire: '', estado: 'en_attente' as any }],
+    ...changes,
+  });
 
-const mockOrderNew: Order = {
-  id: "order1",
-  type: "pedir_en_linea",
-  couverts: 1,
-  statut: "en_cours",
-  estado_cocina: "no_enviado",
-  date_creation: Date.now(),
-  payment_status: "unpaid",
-  items: [
-    { id: "item1", produitRef: "prod1", nom_produit: "Product 1", prix_unitaire: 100, quantite: 1, excluded_ingredients: [], commentaire: "", estado: 'en_attente' },
-    { id: "item2", produitRef: "prod2", nom_produit: "Product 2", prix_unitaire: 50, quantite: 2, excluded_ingredients: [], commentaire: "", estado: 'en_attente' },
-  ],
-  total: 200, // 100*1 + 50*2
-  subtotal: 200,
-  total_discount: 0,
-  applied_promotions: [],
-  clientInfo: { nom: 'Test', telephone: '123' },
-  payment_method: 'efectivo',
-};
-
-const mockPromotionNew: Promotion = {
-  id: "promo1",
-  name: "Test Promotion",
-  type: "percentage",
-  status: "active",
-  priority: 10,
-  conditions: {},
-  discount: {
-    discount_type: "percentage",
-    discount_value: 10,
-    applies_to: "total",
-  },
-  created_at: new Date().toISOString(),
-  updated_at: new Date().toISOString(),
-  usage_count: 0,
-};
-
-describe("New Promotion API Tests", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(martes);
+    base.fail = false;
+    base.codigo = null;
+    base.publicas = [row({ categoryIds: ['tacos'], name: 'Martes' }), { ...row({ type: 'free_shipping' }), id: 'envio' }];
+    base.products = catalog.products.map(p => ({ id: p.id, nom_produit: p.name, prix_vente: p.price, categoria_id: p.categoryId, estado: 'disponible' }));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('2x1 sobre el precio de carta (los extras se pagan) y domicilio aparte', async () => {
+    const result = await applyPromotionsToOrder(order());
+    expect(result).toMatchObject({ subtotal: 40000, total_discount: 18000, total: 22000 });
+    expect(result.applied_promotions).toEqual([
+      expect.objectContaining({ promotion_id: 'p', name: 'Martes', discount_amount: 18000 }),
+      expect.objectContaining({ promotion_id: 'envio', type: 'FREE_SHIPPING', discount_amount: 8000 }),
+    ]);
   });
 
-  describe("applyPromotionsToOrder", () => {
-    it("should apply active promotions and calculate total discount", async () => {
-      const promo1: Promotion = { ...mockPromotionNew, id: "promo1", name: "10% Off", priority: 10, discount: { discount_type: "percentage", discount_value: 10, applies_to: "total" } };
-      const promo2: Promotion = { ...mockPromotionNew, id: "promo2", name: "Fixed 20 Off", type: 'fixed_amount', priority: 5, discount: { discount_type: "fixed_amount", discount_value: 20, applies_to: "total" } };
+  it('suma el código después del 2x1', async () => {
+    base.codigo = { ...row({ type: 'promo_code', code: 'HOLA', value: '10' }), id: 'hola' };
+    const result = await applyPromotionsToOrder(order({ promo_code: 'hola' }));
+    expect(result).toMatchObject({ total_discount: 20200, total: 19800 });
+    expect(result.applied_promotions![1]!.config).toEqual({ promo_code: 'HOLA' });
+  });
 
-      vi.spyOn(supabase.from('promotions'), 'select').mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          data: [promo1, promo2], error: null
-        })
-      } as any);
-
-      const resultOrder = await promotionsApi.applyPromotionsToOrder(mockOrderNew);
-
-      // Initial subtotal is 200
-      // Promo1 (10% off) -> 200 * 0.10 = 20. New subtotal = 180
-      // Promo2 (Fixed 20 off) -> 20. New subtotal = 160
-      // Total discount is 20 + 20 = 40
-      expect(resultOrder.total).toBe(160);
-      expect(resultOrder.total_discount).toBe(40);
-      expect(resultOrder.applied_promotions).toHaveLength(2);
-      expect(resultOrder.applied_promotions![0].promotion_id).toBe("promo1");
-      expect(resultOrder.applied_promotions![1].promotion_id).toBe("promo2");
-    });
+  it('sin conexión devuelve el pedido como estaba', async () => {
+    base.fail = true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const original = order();
+    expect(await applyPromotionsToOrder(original)).toBe(original);
   });
 });
-

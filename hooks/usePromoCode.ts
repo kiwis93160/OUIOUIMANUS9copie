@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { fetchPromotionByCode } from '../services/promotionsApi';
-import { Promotion } from '../types/promotions';
+import { validatePromoCode } from '../services/promotionsApi';
+import type { Promotion } from '../types/promotions';
+import { normalizeCode } from '../components/promotions/promotionForm';
 
 /**
- * Hook pour gérer les codes promo
- * @returns Les fonctions et états pour gérer les codes promo
+ * Hook para el código promocional. La base decide si sirve.
  */
 const usePromoCode = () => {
   const [promoCode, setPromoCode] = useState<string | null>(null);
@@ -12,28 +12,22 @@ const usePromoCode = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  /**
-   * Applique un code promo
-   * @param code Le code promo à appliquer
-   * @returns true si le code est valide, false sinon
-   */
+  /** true si el código es válido. El mensaje de la base queda en `error`. */
   const applyPromoCode = async (code: string): Promise<boolean> => {
     setLoading(true);
     setError(null);
-    
+
     try {
-      const promotion = await fetchPromotionByCode(code);
-      
-      if (!promotion) {
-        setError('Code promo invalide ou expiré');
+      const check = await validatePromoCode(code);
+      if (!check.ok || !check.promocion) {
+        setError(check.mensaje);
         return false;
       }
-      
-      setPromoCode(code);
-      setPromoCodePromotion(promotion);
+      setPromoCode(normalizeCode(code));
+      setPromoCodePromotion(check.promocion);
       return true;
     } catch (err) {
-      setError('Une erreur est survenue lors de la validation du code promo');
+      setError('No se pudo validar el código. Intenta de nuevo.');
       console.error(err);
       return false;
     } finally {
@@ -41,23 +35,13 @@ const usePromoCode = () => {
     }
   };
 
-  /**
-   * Supprime le code promo appliqué
-   */
   const removePromoCode = () => {
     setPromoCode(null);
     setPromoCodePromotion(null);
     setError(null);
   };
 
-  return {
-    promoCode,
-    promoCodePromotion,
-    loading,
-    error,
-    applyPromoCode,
-    removePromoCode,
-  };
+  return { promoCode, promoCodePromotion, loading, error, applyPromoCode, removePromoCode };
 };
 
 export default usePromoCode;

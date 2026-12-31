@@ -1,6 +1,7 @@
 import React from 'react';
 import { Promotion } from '../../types/promotions';
 import { getAccessibleTextColor } from '../../utils/color';
+import { describeRow } from './promotionForm';
 
 interface PromotionBadgeProps {
   promotion: Promotion;
@@ -11,38 +12,34 @@ interface PromotionBadgeProps {
  * Composant qui affiche un badge de promotion sur une carte produit
  */
 const PromotionBadge: React.FC<PromotionBadgeProps> = ({ promotion, className = '' }) => {
-  const config = promotion.config;
-  const visuals = config.visuals || {};
-  
-  // Déterminer le texte du badge (plus informatif)
-  let badgeText = visuals.badge_text || '';
-  let badgeDescription = visuals.description || promotion.description || '';
-  
+  // `config` la arma useProductPromotions; sin ella se lee la fila tal cual.
+  const row = promotion as Promotion & { config?: Record<string, any> };
+  const config: Record<string, any> = row.config ?? { ...(row.conditions as object), ...(row.discount as object) };
+  const visuals: Record<string, any> = config.visuals ?? row.visuals ?? {};
+  const kind = config.discount_type ?? config.type;
+  const value = Number(config.discount_value ?? config.value ?? 0);
+
+  let badgeText: string = visuals.badge_text || '';
+  const badgeDescription: string = visuals.description || describeRow(row) || row.name;
+
   if (!badgeText) {
-    // Générer un texte par défaut basé sur le type de réduction
-    if (config.discount_type === 'percentage') {
-      badgeText = `-${config.discount_value}%`;
-      badgeDescription = badgeDescription || `${config.discount_value}% de descuento`;
-    } else if (config.discount_type === 'fixed_amount') {
-      badgeText = `-$${config.discount_value.toLocaleString()}`;
-      badgeDescription = badgeDescription || `$${config.discount_value.toLocaleString()} de descuento`;
-    } else if (config.buy_quantity && config.get_quantity) {
-      badgeText = `${config.buy_quantity}x${config.get_quantity}`;
-      badgeDescription = badgeDescription || `Compra ${config.buy_quantity}, lleva ${config.get_quantity}`;
-    } else if (config.applies_to === 'shipping') {
-      badgeText = 'ENVÍO GRATIS';
-      badgeDescription = badgeDescription || 'Envío gratis en este producto';
+    if (row.type === 'buy_x_get_y') {
+      const buy = Number(config.buy_quantity), free = Number(config.get_quantity);
+      badgeText = buy > free ? `${buy}x${buy - free}` : '2x1';
+    } else if (row.type === 'free_shipping' || config.applies_to === 'shipping') {
+      badgeText = 'DOMICILIO GRATIS';
+    } else if (kind === 'percentage') {
+      badgeText = `-${value} %`;
+    } else if (kind === 'fixed_amount') {
+      badgeText = `-$${value.toLocaleString('es-CO')}`;
     } else {
-      // Use promotion name as badge text if no specific type is recognized
-      badgeText = promotion.name || 'PROMO';
-      badgeDescription = badgeDescription || promotion.name;
+      badgeText = row.name || 'PROMO';
     }
   }
-  
-  // Couleurs par défaut
+
   const bgColor = visuals.badge_bg_color || '#E63946';
 
-  // Vérifier s'il y a une image de fond
+  // Imagen de fondo, si la hay
   const backgroundImage = visuals.badge_bg_image;
   const textColor = backgroundImage ? '#000000' : getAccessibleTextColor(bgColor);
 

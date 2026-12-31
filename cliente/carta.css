@@ -1,0 +1,79 @@
+/* OuiOui Tacos, Plancha 2: la carta (menú completo). Va después de estilo.css y usa sus variables.
+   Una banda de color por plato, cortada en diagonal como el resto del sitio; la foto se sale de su banda y el precio es el botón.
+   --a: ancho de la foto (nombre y foto se miden con él, ver CALA en carta.js); --s: subida de la diagonal; --z: tamaño del precio */
+.carta{--a:55vw;--s:7vw;--z:96px;scroll-margin-top:calc(var(--barra) - 1px)}
+.carta-l{padding:52px var(--m) 24px}.carta-l h2{font-size:21.4vw;color:var(--let);white-space:nowrap}.metas{margin-top:20px}.metas .o-metas{padding-bottom:32px}
+
+/* categorías: siguen a la barra de arriba y son parte de ella */
+.tabs{position:sticky;top:calc(var(--barra) - 1px);z-index:60;display:flex;justify-content:space-between;background:var(--vino);color:var(--crema);padding:4px max(8px,calc(var(--m) - 14px))}
+.tab{min-height:48px;padding:0;font:400 min(4.5vw,18px)/1 var(--tit);letter-spacing:-.01em;white-space:nowrap}.tab span{display:block;padding:10px min(3.3vw,14px) 11px;clip-path:polygon(7px 0,100% 0,calc(100% - 7px) 100%,0 100%);transition:background var(--d1),color var(--d1)}.tab[aria-current] span{background:var(--nar);color:var(--tinta)}
+
+/* título de categoría: camina sobre la diagonal y su pie entra apenas detrás de la primera banda (--pie: cuánto) */
+.lista{position:relative;isolation:isolate;margin-top:-1px}.cat h3{font:400 var(--g)/.8 var(--tit);letter-spacing:-.045em;color:var(--rojo);margin:0 var(--m) calc(var(--pie)*-1em);padding-top:64px;white-space:nowrap;transform:rotate(-4deg);transform-origin:0 100%}
+.cat{--pie:.05}.cat-papas{--g:28vw;--pie:-.08}.cat-entradas{--g:21.6vw}.cat-bebidas{--g:23vw}.cat-oui h3{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+
+/* un plato. Capas dentro de la lista: bandas (0 a 20), nombre 21, foto 22, texto y precio 23 */
+.it{position:relative;display:grid;grid-template-columns:var(--a) minmax(0,1fr);grid-template-rows:auto 1fr;column-gap:12px;padding:calc(var(--s) + 10px) 16px 0 0}
+.it::before{content:"";position:absolute;z-index:calc(20 - var(--i));inset:calc(var(--s)*-1) 0 0;background:var(--bg);clip-path:polygon(0 0,100% 0,100% calc(100% - var(--s)),0 100%)}
+.cat:not(.cat-oui) .it:first-child::before{clip-path:polygon(0 var(--s),100% 0,100% calc(100% - var(--s)),0 100%)}
+.it-h{grid-area:1/1/3/2;align-self:end;font:inherit;margin:0 0 -22px -1vw}.it-p{display:grid;justify-items:center;width:100%;padding:0;text-align:center}
+.it-p .o-let,.nom{position:relative;z-index:21;color:var(--let)}.it-p .o-let{width:calc(var(--a)*var(--k))}.nom{display:block;font:400 calc(var(--a)*var(--k))/.86 var(--tit);letter-spacing:-.022em;white-space:nowrap}
+.it .tc{z-index:22;width:100%;margin-top:calc(var(--a)*var(--sub));transition:transform var(--d2) var(--sale)}.it-p:active .tc{transform:scale(.98)}
+.it-d{position:relative;z-index:23;grid-area:2/2;color:var(--tx);font-size:var(--t1);line-height:1.3;font-weight:500;padding:6px 0 calc(var(--s) + 8px)}.it-d b{display:flex;align-items:center;gap:4px;margin-top:2px}
+
+/* el precio es el botón: el mismo sello dentado de la portada, con su más */
+.mas{position:relative;z-index:23;grid-area:1/2;width:var(--z);height:var(--z);margin-left:-4px;padding:0;color:var(--btx);transition:transform var(--d1) var(--sale)}.mas:active{transform:scale(.93)}
+.mas .flor{position:absolute;inset:0;width:100%;height:100%;fill:var(--bt)}.mas>span{position:relative;display:grid;justify-items:center;gap:3px;transform:rotate(-8deg);font-size:24px;line-height:1}.mas .o-i{stroke-width:3}.mas>span b{font:400 20px/1 var(--tit);letter-spacing:-.02em}
+.mas em{position:absolute;right:-4px;top:-4px;min-width:32px;height:32px;padding:0 6px;border-radius:var(--r3);background:var(--queso);color:var(--tinta);font:var(--neg) var(--t2)/32px var(--txt);box-shadow:0 0 0 3px var(--bg)}.mas em[hidden]{display:none}
+@media(hover:hover){.mas:hover{transform:rotate(4deg)}.tab:not([aria-current]):hover span{background:rgba(255,241,220,.14)}}
+
+/* teléfono: los platos cambian de lado */
+@media(max-width:599px){
+  .cat:not(.cat-bebidas) .it:nth-child(even){grid-template-columns:minmax(0,1fr) var(--a);padding:12px 0 0 16px}
+  .cat:not(.cat-bebidas) .it:nth-child(even) .it-h{grid-column:2;margin:0 -2vw -22px 0}.cat:not(.cat-bebidas) .it:nth-child(even)>.it-d{grid-column:1;padding-bottom:10px}.cat:not(.cat-bebidas) .it:nth-child(even)>.mas{grid-column:1;margin-top:calc(var(--s) - 6px)}
+}
+@media(max-width:374px){.carta{--z:90px}.mas>span b{font-size:19px}}
+/* bebidas: las dos comparten una banda, partida en diagonal */
+.cat-bebidas ul{display:grid;grid-template-columns:1fr 1fr}.cat-bebidas .it-h,.cat-bebidas .it-p{display:contents}
+.cat-bebidas .it{--alto:calc(var(--z) + 124px);grid-template-columns:calc(var(--alto)*.3) minmax(0,1fr);grid-template-rows:auto auto 1fr;column-gap:10px;padding:calc(var(--s) + 6px) 4px 48px 18px}.cat-bebidas .it+.it{padding-left:26px}
+.cat-bebidas .tc{grid-area:1/1/4/2;margin:-20px 0 0;width:auto;height:var(--alto)}.cat-bebidas .tc img{width:100%;height:100%;object-fit:contain}
+.cat-bebidas .nom{grid-area:1/2;font-size:30px;line-height:.88;text-align:left}.cat-bebidas .mas{grid-area:2/2;margin:4px 0 0 -6px}.cat-bebidas .it-d{grid-area:3/2;padding:2px 0 0}
+.cat.cat-bebidas .it:first-child::before{inset:calc(var(--s)*-1) -100% 0 0;clip-path:polygon(0 var(--s),100% 0,100% 100%,0 100%)}.cat-bebidas .it+.it::before{z-index:20;inset:calc(var(--s)*-1) 0 0 -14px;clip-path:polygon(28px calc(var(--s)*.5),100% 0,100% 100%,0 100%)}
+
+/* entrada: cada foto llega de su lado, una sola vez */
+.entra .it .tc{opacity:0;transform:translateX(-32px)}.entra .it:nth-child(even) .tc{transform:translateX(32px)}.entra .it.ya .tc{opacity:1;transform:none;transition:transform .56s var(--sale),opacity var(--d2)}.entra .it.ya .it-p:active .tc{transform:scale(.98);transition-duration:var(--d1)}
+
+/* ---------- pantallas anchas: tiras de paneles inclinados, como el abanico de los OUI ---------- */
+@media(min-width:600px){
+  .carta{--s:0px;--i2:26px}
+  .carta-l{display:grid;grid-template-columns:auto minmax(280px,1fr);gap:0 56px;align-items:center;padding:64px var(--m) 32px}.carta-l h2{font-size:min(13vw,176px)}.metas{margin:0}.metas .o-metas{padding-bottom:36px}
+  .tabs{justify-content:start;gap:8px}.tab{font-size:var(--t4)}.tab span{padding:10px 20px 12px;clip-path:polygon(9px 0,100% 0,calc(100% - 9px) 100%,0 100%)}
+  .cat h3{padding-top:52px;transform:none}.cat{--pie:.085}.cat-papas{--pie:-.05}
+  .cat ul{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
+  /* el panel de la izquierda tapa el borde del siguiente: una sola línea inclinada entre los dos */
+  .cat .it::before,.cat .it+.it::before,.cat:not(.cat-oui) .it:first-child::before{inset:0 calc(var(--i2)*-1) -1px;z-index:calc(20 - var(--i));clip-path:polygon(0 0,100% 0,calc(100% - var(--i2)*2) 100%,0 100%)}
+  .cat .it:first-child::before{left:0}
+}
+/* tableta y teléfono acostado: dos por tira */
+@media(min-width:600px) and (max-width:1199px),(min-width:600px) and (max-height:560px){
+  .carta-l{gap:0 32px}.carta-l h2{font-size:min(11.4vw,104px)}.carta{--a:min(27vw,280px)}.cat{--n:2}.cat-papas,.cat-entradas,.cat-bebidas{--g:min(17vw,150px)}
+  .it{padding:22px 24px 0 8px;column-gap:8px}.it:nth-child(even){padding-left:30px}.it-h{margin-left:0}.it-d{padding-bottom:12px}
+  .it:nth-child(even)::before{right:0!important;clip-path:none!important}
+  .cat-entradas .it:last-child{grid-column:1/-1;padding-left:calc(50vw - var(--a))}.cat-entradas .it:last-child::before{inset:0 0 -1px!important;clip-path:none!important}
+  .cat-bebidas .it{padding:26px 24px 72px 14vw}.cat-bebidas .it+.it{padding-left:12vw}
+}
+/* computador: cuatro por tira; entradas y bebidas comparten la última */
+@media(min-width:1200px) and (min-height:561px){
+  .carta{--a:min(20.5vw,350px);--i2:34px;--z:112px}.carta-l{padding-top:88px}
+  .cat{--n:4;--g:min(9.2vw,156px);min-width:0;display:flex;flex-direction:column}.cat ul{flex:1}.lista{display:grid;grid-template-columns:3fr 2fr}.cat-oui,.cat-papas{grid-column:1/-1}.cat-entradas,.cat-bebidas{--a:min(17.4vw,300px)}.cat-entradas{--n:3;--z:104px}.cat-bebidas{--n:2}.cat-bebidas h3{margin:0 0 calc(var(--pie)*-1em) 36px}
+  .it{grid-template-columns:minmax(0,1fr) var(--z);grid-template-rows:1fr auto;gap:0 8px;padding:28px 44px 28px 14px}.cat-oui .it:nth-child(4n+1),.cat-papas .it:first-child,.cat-entradas .it:first-child{padding-left:36px}.cat-entradas .it:first-child{padding-left:24px}
+  .it-h{grid-area:1/1/2/3;margin:0;justify-self:center;width:var(--a);position:relative;left:14px}.cat-oui .it:nth-child(4n) .it-h,.cat-papas .it:last-child .it-h{left:4px}.cat-entradas .it:first-child .it-h{left:20px}.cat-entradas .it:last-child .it-h{left:4px}
+  .it-d{grid-area:2/1;padding:0;margin-top:20px;font-size:var(--t2);min-height:126px}
+  .mas{grid-area:2/2;margin:-10px 0 0;align-self:start}.mas>span{font-size:28px}.mas>span b{font-size:23px}
+  .cat:not(.cat-entradas) .it:last-child::before,.cat .it:nth-child(4n)::before{right:0;clip-path:none}
+  .cat-bebidas .it:first-child::before{left:calc(var(--i2)*-1)!important;z-index:10!important}.cat.cat-bebidas .it+.it::before{z-index:9}
+  .cat-bebidas .it,.cat-bebidas .it+.it{--alto:min(24.5vw,420px);grid-template-columns:calc(var(--alto)*.3) minmax(0,1fr);grid-template-rows:auto auto 1fr;column-gap:14px;padding:20px 16px 20px 40px}.cat-bebidas .tc{margin:-28px 0 0}.cat-bebidas .nom{font-size:min(2.7vw,42px);padding-top:.5em}.cat-bebidas .mas{margin:10px 0 0 -6px}.cat-bebidas .it-d{min-height:0;margin-top:8px}
+}
+@media(min-width:1200px) and (max-width:1399px) and (min-height:561px){
+  .carta,.cat-entradas{--z:100px}.mas>span{font-size:24px}.mas>span b{font-size:21px}.it{padding-right:36px}.it-d{font-size:15px;min-height:120px}
+}

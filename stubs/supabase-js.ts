@@ -2,6 +2,7 @@ const errorMessage = 'Supabase client is not available in this offline build. In
 
 const createThenableBuilder = () => {
   const rejection = Promise.reject(new Error(errorMessage));
+  rejection.catch(() => undefined);
   return new Proxy(
     {},
     {

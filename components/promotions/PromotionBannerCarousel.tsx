@@ -11,7 +11,7 @@ interface PromotionBannerCarouselProps {
 }
 
 /**
- * Composant pour afficher un carrousel de bannières promotionnelles
+ * Carrusel de anuncios de promociones
  */
 const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
   onPromotionClick,
@@ -22,16 +22,16 @@ const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [autoplay, setAutoplay] = useState(true);
   
-  // Limiter le nombre de bannières affichées
+  // Máximo de anuncios
   const displayedPromotions = promotions?.slice(0, maxBanners) || [];
   
-  // Fonction pour passer à la bannière suivante
+  // Siguiente
   const nextBanner = () => {
     if (displayedPromotions.length <= 1) return;
     setCurrentIndex((prevIndex) => (prevIndex + 1) % displayedPromotions.length);
   };
   
-  // Fonction pour passer à la bannière précédente
+  // Anterior
   const prevBanner = () => {
     if (displayedPromotions.length <= 1) return;
     setCurrentIndex((prevIndex) => (prevIndex - 1 + displayedPromotions.length) % displayedPromotions.length);
@@ -48,11 +48,11 @@ const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
     return () => clearInterval(interval);
   }, [autoplay, displayedPromotions.length, currentIndex]);
   
-  // Arrêter l'autoplay au survol
+  // Se detiene al pasar por encima
   const handleMouseEnter = () => setAutoplay(false);
   const handleMouseLeave = () => setAutoplay(true);
   
-  // Si aucune promotion n'est disponible, ne rien afficher
+  // Sin promociones no se muestra nada
   if (!loading && (displayedPromotions.length === 0 || error)) {
     return null;
   }
@@ -63,12 +63,12 @@ const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      {/* Afficher un placeholder pendant le chargement */}
+      {/* Hueco mientras carga */}
       {loading ? (
         <div className="w-full h-32 md:h-40 bg-gray-200 animate-pulse rounded-xl"></div>
       ) : (
         <>
-          {/* Bannière actuelle */}
+          {/* Anuncio actual */}
           {displayedPromotions.length > 0 && currentIndex < displayedPromotions.length && (
             <PromotionBanner 
               promotion={displayedPromotions[currentIndex]} 
@@ -76,13 +76,13 @@ const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
             />
           )}
           
-          {/* Boutons de navigation (uniquement si plus d'une bannière) */}
+          {/* Flechas, solo con más de un anuncio */}
           {displayedPromotions.length > 1 && (
             <>
               <button 
                 className="absolute left-2 top-1/2 -translate-y-1/2 bg-white/80 p-1 rounded-full shadow-md hover:bg-white transition"
                 onClick={(e) => { e.stopPropagation(); prevBanner(); }}
-                aria-label="Bannière précédente"
+                aria-label="Anuncio anterior"
               >
                 <ChevronLeft size={20} />
               </button>
@@ -90,19 +90,19 @@ const PromotionBannerCarousel: React.FC<PromotionBannerCarouselProps> = ({
               <button 
                 className="absolute right-2 top-1/2 -translate-y-1/2 bg-white/80 p-1 rounded-full shadow-md hover:bg-white transition"
                 onClick={(e) => { e.stopPropagation(); nextBanner(); }}
-                aria-label="Bannière suivante"
+                aria-label="Anuncio siguiente"
               >
                 <ChevronRight size={20} />
               </button>
               
-              {/* Indicateurs de position */}
+              {/* Puntos */}
               <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1">
                 {displayedPromotions.map((_, index) => (
                   <button
                     key={index}
                     className={`w-2 h-2 rounded-full ${index === currentIndex ? 'bg-white' : 'bg-white/50'}`}
                     onClick={(e) => { e.stopPropagation(); setCurrentIndex(index); }}
-                    aria-label={`Aller à la bannière ${index + 1}`}
+                    aria-label={`Ir al anuncio ${index + 1}`}
                   />
                 ))}
               </div>

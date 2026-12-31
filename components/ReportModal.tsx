@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { DailyReport, RoleLogin } from '../types';
 import { Users, ShoppingCart, DollarSign, Package, AlertTriangle, MessageSquare, LogIn } from 'lucide-react';
 import { formatCurrencyCOP } from '../utils/formatIntegerAmount';
+import { getStockUnitLabel } from '../utils/ingredientUnits';
 
 interface ReportModalProps {
     isOpen: boolean;
@@ -81,6 +82,9 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, whatsappNumb
         parts.push(`*Estadísticas del día*`);
         const billedTotal = reportData.ventesDuJour + (reportData.totalPromotionsApplied ?? 0);
         parts.push(`- Ventas: *${formatCurrencyCOP(reportData.ventesDuJour)}*`);
+        if ((reportData.totalDomicilios ?? 0) > 0) {
+          parts.push(`  Platos: ${formatCurrencyCOP(reportData.ventesDuJour - (reportData.totalDomicilios ?? 0))} | Domicilios: ${formatCurrencyCOP(reportData.totalDomicilios ?? 0)}`);
+        }
         parts.push(`- Total facturado: *${formatCurrencyCOP(billedTotal)}*`);
         parts.push(`- Clientes: *${reportData.clientsDuJour}* (Sala: ${reportData.clientsSurPlace ?? 0} | En línea: ${reportData.clientsEnLigne ?? 0})`);
         parts.push(`- Ticket promedio: *${formatCurrencyCOP(reportData.panierMoyen)}*`);
@@ -140,7 +144,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, whatsappNumb
           parts.push('No hay ingredientes con inventario bajo.');
         } else {
           reportData.lowStockIngredients.forEach(ing => {
-            parts.push(`- ${ing.nom} (${ing.stock_actuel} / ${ing.stock_minimum} ${ing.unite})`);
+            parts.push(`- ${ing.nom} (${ing.stock_actuel} / ${ing.stock_minimum} ${getStockUnitLabel(ing.unite)})`);
           });
         }
     
@@ -193,7 +197,16 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, whatsappNumb
                             </div>
 
                             <div className="grid grid-cols-1 gap-3">
-                                <ReportStat icon={<DollarSign/>} label="Ventas del día" value={formatCurrencyCOP(report.ventesDuJour)} />
+                                <ReportStat icon={<DollarSign/>} label="Ventas del día" value={
+                                    <>
+                                        {formatCurrencyCOP(report.ventesDuJour)}
+                                        {(report.totalDomicilios ?? 0) > 0 && (
+                                            <span className="mt-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                                Platos: {formatCurrencyCOP(report.ventesDuJour - (report.totalDomicilios ?? 0))} • Domicilios: {formatCurrencyCOP(report.totalDomicilios ?? 0)}
+                                            </span>
+                                        )}
+                                    </>
+                                } />
                                 <ReportStat
                                     icon={<Users/>}
                                     label="Clientes del día"
@@ -217,7 +230,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, whatsappNumb
                                             <h4 className="font-bold text-brand-primary text-sm">{category.categoryName}</h4>
                                             <ul className="list-disc list-inside pl-2 text-gray-700 text-sm">
                                                 {category.products.map(product => (
-                                                    <li key={product.id}>
+                                                    <li key={product.id || product.name}>
                                                         {product.quantity}x {product.name} - <span className="font-semibold">{formatCurrencyCOP(product.totalSales)}</span>
                                                     </li>
                                                 ))}
@@ -310,7 +323,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, whatsappNumb
                                         {report.lowStockIngredients.map(ing => (
                                             <li key={ing.id} className="flex justify-between items-center bg-orange-50 p-2 rounded-md text-orange-800 text-sm">
                                                 <span>{ing.nom}</span>
-                                                <span className="font-bold">{ing.stock_actuel} / {ing.stock_minimum} {ing.unite}</span>
+                                                <span className="font-bold">{ing.stock_actuel} / {ing.stock_minimum} {getStockUnitLabel(ing.unite)}</span>
                                             </li>
                                         ))}
                                     </ul>

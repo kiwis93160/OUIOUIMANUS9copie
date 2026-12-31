@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { fetchActivePromotions } from '../services/promotionsApi';
+import { anuncios } from '../utils/promociones.js';
+import { describeRow } from './promotions/promotionForm';
 import { Promotion } from '../types/promotions';
 import { Tag, Gift, TruckIcon, Clock, Percent } from 'lucide-react';
 
@@ -20,7 +22,8 @@ const ActivePromotionsDisplay: React.FC<ActivePromotionsDisplayProps> = ({ compa
     const loadPromotions = async () => {
       try {
         const activePromos = await fetchActivePromotions();
-        setPromotions(activePromos);
+        const today = anuncios(activePromos as any, Date.now()).filter(a => a.hoy).map(a => a.id);
+        setPromotions(activePromos.filter(p => today.includes(p.id)));
       } catch (error) {
         console.error('Error loading promotions:', error);
       } finally {
@@ -31,7 +34,7 @@ const ActivePromotionsDisplay: React.FC<ActivePromotionsDisplayProps> = ({ compa
     loadPromotions();
   }, []);
 
-  // Filter out promo code promotions (codes secrets)
+  // Los códigos nunca se anuncian
   const visiblePromotions = promotions.filter(promo => {
     if (promo.type === 'promo_code') return false;
     
@@ -43,32 +46,12 @@ const ActivePromotionsDisplay: React.FC<ActivePromotionsDisplayProps> = ({ compa
   const getPromotionIcon = (promo: Promotion) => {
     if (promo.type === 'free_shipping') return <TruckIcon size={16} />;
     if (promo.type === 'percentage') return <Percent size={16} />;
-    if (promo.conditions?.time_range) return <Clock size={16} />;
+    if (promo.type === 'happy_hour') return <Clock size={16} />;
     if (promo.type === 'buy_x_get_y') return <Gift size={16} />;
     return <Tag size={16} />;
   };
 
-  const getPromotionDescription = (promo: Promotion) => {
-    const discount = promo.discount;
-    const conditions = promo.conditions;
-
-    let description = promo.description || promo.name;
-    
-    // Add conditions info
-    if (conditions?.min_order_amount) {
-      description += ` (Mínimo: ${conditions.min_order_amount.toLocaleString()})`;
-    }
-
-    if (conditions?.time_range) {
-      description += ` (${conditions.time_range.start_time} - ${conditions.time_range.end_time})`;
-    }
-
-    if (promo.type === 'promo_code' && discount?.promo_code) {
-      description += ` (Código: ${discount.promo_code})`;
-    }
-
-    return description;
-  };
+  const getPromotionDescription = (promo: Promotion) => describeRow(promo) || promo.name;
 
   return (
     <div className={compact ? 'mb-2 space-y-1.5' : 'mb-3 space-y-2.5'}>

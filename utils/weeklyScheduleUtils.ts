@@ -58,7 +58,7 @@ export const isWithinWeeklySchedule = (
 
 export const formatWeeklySchedule = (
   weeklySchedule: WeeklySchedule | null | undefined,
-  locale: string = 'fr-FR',
+  locale: string = 'es-CO',
 ): Array<{ day: string; label: string; schedule: string }> => {
   if (!weeklySchedule) {
     return [];

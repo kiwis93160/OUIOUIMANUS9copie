@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { LogOut, FileText, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { NAV_LINKS, SITE_CUSTOMIZER_PERMISSION_KEY } from '../constants';
+import { NAV_LINKS, PAYMENTS_PERMISSION_KEY, SITE_CUSTOMIZER_PERMISSION_KEY } from '../constants';
 import { NotificationCounts } from '../types';
 import { isPermissionGranted } from '../utils/navigation';
 
@@ -27,10 +27,13 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, notifications, onRep
 
   const handleLogout = () => {
     logout();
-    navigate('/');
+    navigate('/login');
   };
 
   const permissions = role?.permissions;
+  const veReporte = isPermissionGranted(permissions?.['/resume-ventes']);
+  // Los pedidos por validar son solo de quien confirma los pagos.
+  const pendingTakeaway = permissions?.[PAYMENTS_PERMISSION_KEY] === 'editor' ? notifications?.pendingTakeaway ?? 0 : 0;
 
   const visibleNavLinks = useMemo(
     () => NAV_LINKS.filter(link => {
@@ -132,15 +135,15 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, notifications, onRep
                 let notificationContent: React.ReactNode = null;
 
                 if (notifications) {
-                  if (link.href === '/para-llevar' && (notifications.pendingTakeaway > 0 || notifications.readyTakeaway > 0)) {
+                  if (link.href === '/para-llevar' && (pendingTakeaway > 0 || notifications.readyTakeaway > 0)) {
                     notificationContent = (
                       <span className="app-sidebar__badge-group">
-                        {notifications.pendingTakeaway > 0 && (
+                        {pendingTakeaway > 0 && (
                           <span
                             className="app-sidebar__badge app-sidebar__badge--danger"
-                            title={`${notifications.pendingTakeaway} por validar`}
+                            title={`${pendingTakeaway} por validar`}
                           >
-                            {notifications.pendingTakeaway}
+                            {pendingTakeaway}
                           </span>
                         )}
                         {notifications.readyTakeaway > 0 && (
@@ -210,16 +213,18 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, notifications, onRep
                 <span className="font-semibold">{customizationLink.name}</span>
               </NavLink>
             )}
-            <button
-              onClick={() => {
-                onReportClick();
-                handleNavLinkClick();
-              }}
-              className="app-sidebar__action"
-            >
-              <FileText size={22} />
-              <span className="font-semibold">Reporte</span>
-            </button>
+            {veReporte && (
+              <button
+                onClick={() => {
+                  onReportClick();
+                  handleNavLinkClick();
+                }}
+                className="app-sidebar__action"
+              >
+                <FileText size={22} />
+                <span className="font-semibold">Reporte</span>
+              </button>
+            )}
             <button onClick={handleLogout} className="app-sidebar__action app-sidebar__action--logout">
               <LogOut size={22} />
               <span className="font-semibold">Cerrar sesión</span>

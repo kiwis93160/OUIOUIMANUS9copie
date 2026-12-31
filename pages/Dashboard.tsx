@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import {
     DollarSign,
@@ -18,9 +18,10 @@ import { api, getBusinessDayStart } from '../services/api';
 import { DashboardStats, SalesDataPoint, DashboardPeriod } from '../types';
 import Modal from '../components/Modal';
 import RoleManager from '../components/role-manager';
+import { getStockUnitLabel } from '../utils/ingredientUnits';
 import { formatCurrencyCOP, formatIntegerAmount } from '../utils/formatIntegerAmount';
 
-const decimalFormatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1, minimumFractionDigits: 0 });
+const decimalFormatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 1, minimumFractionDigits: 0 });
 const formatDecimal = (value: number): string => decimalFormatter.format(Number.isFinite(value) ? value : 0);
 
 const computePercentChange = (current: number, previous: number | null | undefined): number | null => {
@@ -146,7 +147,10 @@ const Dashboard: React.FC = () => {
     const [isRoleManagerOpen, setRoleManagerOpen] = useState(false);
     const [period, setPeriod] = useState<DashboardPeriod>('week');
 
+    const ultimaConsulta = useRef(0);
+
     const fetchAllStats = useCallback(async () => {
+        const consulta = ++ultimaConsulta.current;
         const { start, end } = resolvePeriodBounds(period);
         const startIso = start.toISOString();
         const endIso = end.toISOString();
@@ -156,12 +160,14 @@ const Dashboard: React.FC = () => {
                 api.getDashboardStats(period),
                 api.getSalesByProduct({ start: startIso, end: endIso })
             ]);
+            // Si mientras tanto se pidió otro periodo, esta respuesta ya no sirve.
+            if (consulta !== ultimaConsulta.current) return;
             setStats(statsData);
             setSalesByProduct(productSalesData);
         } catch (error) {
             console.error("No se pudieron obtener las estadísticas del panel", error);
         } finally {
-            setLoading(false);
+            if (consulta === ultimaConsulta.current) setLoading(false);
         }
     }, [period]);
 
@@ -179,7 +185,8 @@ const Dashboard: React.FC = () => {
         };
     }, [fetchAllStats]);
 
-    if (loading) return <div className="text-gray-800">Cargando datos del panel...</div>;
+    // Al actualizar se conserva la pantalla: una ventana abierta (roles, stock) no debe cerrarse sola.
+    if (loading && !stats) return <div className="text-gray-800">Cargando datos del panel...</div>;
     if (!stats) return <div className="text-red-500">No fue posible cargar los datos.</div>;
 
     const normalizeStockValue = (value: number | string | null | undefined) => {
@@ -332,7 +339,7 @@ const Dashboard: React.FC = () => {
                     value={formatCurrencyCOP(averageDailyRevenue)}
                     icon={<CalendarDays size={24} />}
                     comparison={averageDailyRevenueTrend}
-                    helper={`Total del periodo: ${formatCurrencyCOP(stats.ventesPeriode)}`}
+                    helper={`Total del periodo: ${formatCurrencyCOP(stats.ventesPeriode)}${(stats.domiciliosPeriode ?? 0) > 0 ? `, con ${formatCurrencyCOP(stats.domiciliosPeriode ?? 0)} de domicilios` : ''}`}
                 />
             </div>
 
@@ -444,7 +451,7 @@ const Dashboard: React.FC = () => {
                                     {outOfStockIngredients.map(ing => (
                                         <li key={ing.id} className="flex justify-between items-center bg-red-50 p-3 rounded-lg">
                                             <span className="font-semibold text-red-800">{ing.nom}</span>
-                                            <span className="font-bold text-red-600">{ing.stock_actuel} / {ing.stock_minimum} {ing.unite}</span>
+                                            <span className="font-bold text-red-600">{ing.stock_actuel} / {ing.stock_minimum} {getStockUnitLabel(ing.unite)}</span>
                                         </li>
                                     ))}
                                 </ul>
@@ -457,7 +464,7 @@ const Dashboard: React.FC = () => {
                                     {lowStockIngredients.map(ing => (
                                         <li key={ing.id} className="flex justify-between items-center bg-yellow-50 p-3 rounded-lg">
                                             <span className="font-semibold text-yellow-800">{ing.nom}</span>
-                                            <span className="font-bold text-yellow-700">{ing.stock_actuel} / {ing.stock_minimum} {ing.unite}</span>
+                                            <span className="font-bold text-yellow-700">{ing.stock_actuel} / {ing.stock_minimum} {getStockUnitLabel(ing.unite)}</span>
                                         </li>
                                     ))}
                                 </ul>

@@ -1,0 +1,194 @@
+/* Écran cuisine. Reprise de la maquette validée (gestion.css, thème « oscuro »).
+   Tout est sous .cocina-v3 et les polices ont un nom propre : rien ne change ailleurs. */
+@font-face{font-family:"Cocina Barlow";font-weight:400;font-display:swap;src:url(/cocina/barlow-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Cocina Barlow";font-weight:500;font-display:swap;src:url(/cocina/barlow-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Cocina Barlow";font-weight:600;font-display:swap;src:url(/cocina/barlow-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Cocina Barlow";font-weight:700;font-display:swap;src:url(/cocina/barlow-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Cocina Condensed";font-weight:600;font-display:swap;src:url(/cocina/barlow-condensed-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Cocina Condensed";font-weight:700;font-display:swap;src:url(/cocina/barlow-condensed-latin-700-normal.woff2) format("woff2")}
+
+.cocina-v3{
+  --bg:#150c0f;--pan:#261619;--pan2:#352024;--tx:#fbf1ea;--tx2:#cdb5b0;--ln:#43292e;--ln2:#8d6d6c;
+  --rail:#0c0608;--railtx:#d8c2c0;--ac:#f6aa1c;--actx:#2b1016;--ok:#7fd79a;--okt:#0c2a17;
+  --avs:#4a3207;--avt:#ffdf9b;--alto:#d3281f;--sel:#fbf1ea;--seltx:#2b1016;
+  --disp:"Cocina Condensed","Arial Narrow",sans-serif;
+  position:fixed;inset:0;z-index:30;display:grid;grid-template-columns:92px minmax(0,1fr);
+  background:var(--bg);color:var(--tx);color-scheme:dark;overflow:hidden;
+  font:400 17px/1.4 "Cocina Barlow",system-ui,sans-serif;font-variant-numeric:tabular-nums;
+}
+.cocina-v3 *{box-sizing:border-box}
+.cocina-v3 :is(h1,h3,p){margin:0;color:inherit;font-weight:700}
+.cocina-v3 p{font-weight:inherit}
+.cocina-v3 :is(h1,h3){font-family:var(--disp);line-height:1.1}
+.cocina-v3 h1{font-size:32px}
+.cocina-v3 h3{font-size:20px}
+.cocina-v3 small{font-size:15px;color:var(--tx2);font-weight:400}
+.cocina-v3 button{background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.cocina-v3 button:disabled{cursor:default}
+.cocina-v3 :focus-visible{outline:3px solid #7db4ee;outline-offset:2px}
+.cocina-v3 [tabindex="-1"]:focus-visible{outline:none}
+.cocina-v3 .i{width:20px;height:20px;flex:none}
+.cocina-v3 .g2{color:var(--tx2)}
+.cocina-v3 .num{font-family:var(--disp);font-weight:700;line-height:1}
+
+/* boutons */
+.cocina-v3 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:52px;padding:0 18px;border-radius:12px;font-size:17px;font-weight:600;white-space:nowrap;background:var(--pan);border:1px solid var(--ln2);color:var(--tx)}
+.cocina-v3 .btn.g{min-height:56px;flex:1}
+.cocina-v3 .btn.p{background:var(--ac);border-color:var(--ac);color:var(--actx)}
+.cocina-v3 .btn.ok{background:var(--ok);border-color:var(--ok);color:var(--okt)}
+.cocina-v3 .btn:disabled{opacity:.45}
+.cocina-v3 .btn:not(:disabled):active,.cocina-v3 .ch:active{transform:scale(.98)}
+.cocina-v3 .btn.sola{width:52px;padding:0}
+.cocina-v3 .btn.sola.silencio{color:var(--tx2);border-style:dashed}
+.cocina-v3 .btn.sola.bloqueado{background:var(--avs);border-color:var(--ac);color:var(--avt)}
+.cocina-v3 .cir{width:48px;height:48px;border-radius:48px;display:flex;align-items:center;justify-content:center}
+
+/* barre de gauche */
+.cocina-v3 .rail{background:var(--rail);display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 6px;border-right:1px solid var(--ln);overflow-y:auto;scrollbar-width:none}
+.cocina-v3 .rail::-webkit-scrollbar{display:none}
+.cocina-v3 .rail img{display:block;width:54px;height:54px;margin-bottom:6px;flex:none}
+.cocina-v3 .rail :is(a,button){width:80px;height:66px;flex:none;border-radius:12px;color:var(--railtx);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;font-weight:600;line-height:1.4;position:relative;text-decoration:none}
+.cocina-v3 .rail .i{width:24px;height:24px}
+.cocina-v3 .rail [aria-current]{background:var(--ac);color:var(--actx)}
+.cocina-v3 .rail em{position:absolute;top:4px;right:12px;min-width:22px;height:22px;border-radius:22px;background:var(--ac);color:var(--actx);font:700 14px/22px "Cocina Barlow",sans-serif;text-align:center;padding:0 5px}
+.cocina-v3 .rail .salir{margin-top:auto}
+
+/* en-tête */
+.cocina-v3 .cu{display:flex;flex-direction:column;min-width:0;min-height:0}
+.cocina-v3 .ce{display:flex;align-items:center;gap:16px;padding:14px 24px;min-height:80px}
+.cocina-v3 .ce h1{margin-right:auto;white-space:nowrap}
+.cocina-v3 .ce h1 small{font-family:"Cocina Barlow",sans-serif;margin-left:12px}
+.cocina-v3 .ce.lectura{flex-wrap:wrap}
+.cocina-v3 .resumen{display:flex;flex-direction:column;font-size:16px;line-height:1.3;color:var(--tx2);white-space:nowrap}
+.cocina-v3 .resumen b{font:700 21px/1 var(--disp);color:var(--tx)}
+.cocina-v3 .sg{display:flex;gap:4px;background:var(--pan2);border-radius:13px;padding:4px}
+.cocina-v3 .sg button{min-height:46px;padding:0 16px;border-radius:10px;font-weight:600;color:var(--tx2);white-space:nowrap}
+.cocina-v3 .sg [aria-pressed=true]{background:var(--sel);color:var(--seltx)}
+.cocina-v3 .corte{display:flex;align-items:center;gap:12px;margin:0 20px 14px;padding:12px 18px;border-radius:12px;background:var(--alto);color:#fff;font-size:18px;line-height:1.3}
+.cocina-v3 .corte .i{width:26px;height:26px}
+
+/* compteur */
+.cocina-v3 .pn{background:var(--pan);border:1px solid var(--ln);border-radius:16px}
+.cocina-v3 .jun{display:flex;flex-wrap:wrap;gap:4px 26px;align-items:center;margin:0 20px 14px;padding:10px 18px;font-size:19px;flex:none;max-height:30vh;overflow-y:auto}
+.cocina-v3 .jun b{font:700 27px/1 var(--disp);color:var(--ac);margin-right:6px}
+
+/* tickets */
+.cocina-v3 .coc{flex:1;display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;padding:0 20px 96px;align-items:start;align-content:start;grid-auto-rows:max-content;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-color:var(--ln2) transparent}
+.cocina-v3 .kt{background:var(--pan);border:1px solid var(--ln);border-radius:14px;overflow:hidden;min-width:0}
+.cocina-v3 .kt.mal{border-color:#ff7f73;box-shadow:0 0 0 2px #ff7f73}
+.cocina-v3 .kt.an{border:3px solid #ff7f73}
+.cocina-v3 .kt.an>header{background:#58191a}
+.cocina-v3 .kt.an .ki .no{text-decoration:line-through}
+.cocina-v3 .kt .btn.visto{flex:1;min-width:0;min-height:60px;padding:0 10px;white-space:normal}
+.cocina-v3 .et.rj{background:#ff7f73;color:#2b0a0a;font:700 19px/1 var(--disp);padding:6px 9px 5px;border-radius:7px}
+.cocina-v3 .kt>header{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--pan2)}
+.cocina-v3 .kt>header b{font:700 40px/1 var(--disp);min-width:0;overflow-wrap:anywhere}
+.cocina-v3 .kt>header b.largo{font-size:28px;line-height:1.05}
+.cocina-v3 .kt>header .num{margin-left:auto;font-size:30px;padding:2px 9px;border-radius:9px;white-space:nowrap}
+.cocina-v3 .kt .av{background:var(--ac);color:var(--actx)}
+.cocina-v3 .kt .tarde{background:var(--alto);color:#fff}
+.cocina-v3 .kt .do{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:8px 14px;font-weight:600;font-size:18px}
+.cocina-v3 .kt .do>span{min-width:0;overflow-wrap:anywhere}
+.cocina-v3 .adi{background:var(--ac);color:var(--actx);font:700 19px/1 var(--disp);padding:6px 9px 5px;border-radius:7px}
+.cocina-v3 .av-est{margin-left:auto;font-size:15px;font-weight:600;line-height:1;padding:4px 8px;border-radius:7px;border:1px dashed var(--ln2);color:var(--tx2);white-space:nowrap}
+.cocina-v3 .av-est.va{background:var(--avs);border:1px solid var(--avs);color:var(--avt)}
+.cocina-v3 .ki{display:grid;grid-template-columns:44px minmax(0,1fr);text-align:left;width:100%;padding:11px 14px;border-top:1px solid var(--ln);min-height:62px;align-items:start}
+.cocina-v3 .ki>b{font:700 34px/1 var(--disp)}
+.cocina-v3 .ki .no{display:block;font:600 25px/1.1 var(--disp);overflow-wrap:anywhere}
+.cocina-v3 .ki mark{display:table;background:var(--alto);color:#fff;font:700 21px/1 var(--disp);padding:5px 8px 4px;border-radius:6px;margin-top:6px;text-transform:uppercase;overflow-wrap:anywhere}
+.cocina-v3 .ki mark.mas2{background:var(--ok);color:var(--okt)}
+.cocina-v3 .ki mark.nota{background:var(--avs);color:var(--avt);font-weight:600;line-height:1.1;text-transform:none}
+.cocina-v3 .ki.h{opacity:.42}
+.cocina-v3 .ki.h .no{text-decoration:line-through}
+/* lecture seule : un plat fait reste lisible */
+.cocina-v3 .ki.h:disabled{opacity:1;color:var(--tx2)}
+.cocina-v3 .ki.h:disabled>b{color:var(--ok)}
+.cocina-v3 .ki.h:disabled .no::after{content:" ✓";display:inline-block;margin-left:6px;color:var(--ok)}
+.cocina-v3 .ki.h:disabled mark{opacity:.65}
+.cocina-v3 .kt .fuera{padding:8px 14px 0;border-top:1px solid var(--ln);color:var(--tx2);font-size:16px}
+.cocina-v3 .fallo{color:#ff9d92;font-weight:600;line-height:1.3}
+.cocina-v3 .kt .fallo{padding:10px 14px 0}
+.cocina-v3 .kt .acc{display:flex;gap:10px;margin:12px 14px 14px}
+.cocina-v3 .kt .btn.ok{flex:1;min-width:0;min-height:60px;padding:0 10px;font:700 24px/1.1 var(--disp);white-space:normal}
+.cocina-v3 .kt .btn.emp{min-height:60px;padding:0 14px;background:transparent;color:var(--tx2)}
+.cocina-v3 .kt .pie{display:block;height:8px}
+.cocina-v3 .vacio{grid-column:1/-1;padding:14vh 20px;text-align:center;font-size:19px;color:var(--tx2)}
+.cocina-v3 .vacio b{display:block;font:700 34px/1.2 var(--disp);color:var(--tx);margin-bottom:6px}
+
+/* avis flottants */
+.cocina-v3 .flota{position:absolute;left:92px;right:0;bottom:22px;display:flex;flex-direction:column;align-items:center;gap:10px;padding:0 16px;pointer-events:none;z-index:2}
+.cocina-v3 .flota>*{pointer-events:auto;box-shadow:0 10px 30px rgb(0 0 0/.45)}
+.cocina-v3 .mas{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 18px;border-radius:48px;background:var(--pan2);border:1px solid var(--ln2);font-weight:600}
+.cocina-v3 .tos{background:var(--sel);color:var(--seltx);border-radius:14px;display:flex;align-items:center;gap:18px;padding:10px 12px 10px 20px;min-height:72px;font-weight:600;max-width:100%}
+.cocina-v3 .tos .btn{color:var(--actx);background:var(--ac);border-color:var(--ac)}
+
+/* fenêtres */
+.cocina-v3 .vel{position:absolute;inset:0;z-index:3;background:rgb(24 6 12/.62);display:flex;align-items:center;justify-content:center;padding:16px}
+.cocina-v3 .ven{background:var(--pan);color:var(--tx);border-radius:20px;width:820px;max-width:100%;max-height:min(740px,100%);overflow:hidden;display:flex;flex-direction:column}
+.cocina-v3 .ven>header{display:flex;align-items:center;gap:14px;padding:18px 24px 12px}
+.cocina-v3 .ven>header h1{margin-right:auto}
+.cocina-v3 .ven .cuerpo{padding:0 24px 12px;overflow-y:auto;flex:1;min-height:0;scrollbar-color:var(--ln2) transparent}
+.cocina-v3 .ven>footer{display:flex;gap:12px;align-items:center;padding:16px 24px 20px;border-top:1px solid var(--ln)}
+.cocina-v3 .ven .sg{width:max-content;max-width:100%;margin-bottom:14px}
+.cocina-v3 .ven .fallo{margin-bottom:12px}
+.cocina-v3 .fi{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 18px}
+.cocina-v3 .ch{min-height:48px;border-radius:12px;border:1.5px solid var(--ln2);padding:0 15px;font-weight:600;background:var(--pan);color:var(--tx);text-align:left}
+.cocina-v3 .ch[aria-pressed=true]{background:var(--sel);border-color:var(--sel);color:var(--seltx)}
+.cocina-v3 .cambios{margin:8px 0 18px}
+.cocina-v3 .ex{display:flex;align-items:center;gap:14px;min-height:62px;padding:8px 0;border-bottom:1px solid var(--ln);width:100%;text-align:left}
+.cocina-v3 .ex>span{margin-right:auto;min-width:0;line-height:1.3}
+.cocina-v3 .ex b{font-weight:600}
+.cocina-v3 .ex small{display:block}
+.cocina-v3 .cj{width:28px;height:28px;border-radius:7px;border:2px solid var(--ln2);display:grid;place-items:center;flex:none}
+.cocina-v3 .cj .i{width:18px;height:18px;opacity:0;stroke-width:3}
+.cocina-v3 [aria-pressed=true]>.cj{background:var(--ok);border-color:var(--ok);color:var(--pan)}
+.cocina-v3 [aria-pressed=true]>.cj .i{opacity:1}
+.cocina-v3 .pista{font-size:16px;line-height:1.35;margin:10px 0 6px}
+.cocina-v3 .re{display:grid;grid-template-columns:minmax(64px,auto) minmax(0,1fr) auto;gap:16px;align-items:center;padding:12px 0;border-top:1px solid var(--ln)}
+.cocina-v3 .re>.num{font-size:30px;max-width:130px;overflow-wrap:anywhere}
+.cocina-v3 .re>span{line-height:1.35}
+.cocina-v3 .re>span b{font-weight:600;font-size:18px}
+.cocina-v3 .re>span small{display:block}
+.cocina-v3 .re .adi{font-size:16px;margin-left:8px;padding:4px 7px 3px;display:inline-block}
+
+/* tablette étroite ou droite */
+@media (max-width:1100px) and (min-width:721px){
+  .cocina-v3 .ce{gap:10px;padding:14px 20px}
+  .cocina-v3 .sg button{padding:0 12px}
+  .cocina-v3 .ce>.btn:not(.sola){padding:0 13px}
+}
+@media (max-width:900px) and (min-width:721px){
+  .cocina-v3 .ce>.btn:not(.sola){width:52px;padding:0}
+  .cocina-v3 .ce>.btn:not(.sola) span{display:none}
+}
+
+/* téléphone : barre en bas */
+@media (max-width:720px){
+  .cocina-v3{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .cocina-v3 .rail{grid-row:2;flex-direction:row;justify-content:flex-start;padding:5px 8px calc(5px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid var(--ln);overflow-x:auto;overflow-y:hidden}
+  .cocina-v3 .rail img{display:none}
+  .cocina-v3 .rail :is(a,button){width:74px;height:58px}
+  .cocina-v3 .rail .salir{margin-top:0;margin-left:auto}
+  .cocina-v3 .ce{flex-wrap:wrap;gap:10px;padding:10px 12px;min-height:0}
+  .cocina-v3 .ce h1{font-size:28px}
+  .cocina-v3 .ce .sg{order:9;width:100%}
+  .cocina-v3 .ce .sg button{flex:1;padding:0 4px;font-size:16px}
+  .cocina-v3 .ce>.btn:not(.sola){padding:0 12px}
+  .cocina-v3 .ce>.btn:not(.sola) .i{display:none}
+  .cocina-v3 :is(.jun,.corte){margin:0 12px 10px}
+  .cocina-v3 .corte{font-size:16px;padding:10px 14px}
+  .cocina-v3 .jun{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:20px;padding:8px 14px;font-size:18px;scrollbar-width:none}
+  .cocina-v3 .jun span{white-space:nowrap}
+  .cocina-v3 .coc{grid-template-columns:minmax(0,1fr);padding:0 12px 96px;gap:12px}
+  .cocina-v3 .flota{left:0;bottom:calc(80px + env(safe-area-inset-bottom));padding:0 12px}
+  .cocina-v3 .tos{gap:12px;padding-left:16px;line-height:1.25}
+  .cocina-v3 .vel{padding:8px}
+  .cocina-v3 .ven>header{padding:12px 16px 8px}
+  .cocina-v3 .ven>header h1{font-size:28px}
+  .cocina-v3 .ven .cuerpo{padding:0 16px 12px}
+  .cocina-v3 .ven>footer{padding:12px 16px 14px;gap:10px}
+  .cocina-v3 .ven .sg{width:100%}
+  .cocina-v3 .ven .sg button{flex:1;padding:0 6px;font-size:16px}
+  .cocina-v3 .re{grid-template-columns:auto minmax(0,1fr);gap:6px 12px}
+  .cocina-v3 .re>:is(.btn,.ent){grid-column:2;justify-self:start}
+}
