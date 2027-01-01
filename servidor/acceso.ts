@@ -1,8 +1,8 @@
 // POST { pin }: comprueba el código del personal en el servidor y abre una sesión de Supabase Auth.
 import {
   cuentaDeRol, esCodigo, exige, Fallo, leerCuerpo, mismoCodigo, mismoOrigen, protegida, respuesta, servicio,
-  type FilaRol, type FilaRolConCodigo, type Peticion, type Servicio,
-} from '../comun/equipo';
+  type Entorno, type FilaRol, type FilaRolConCodigo, type Peticion, type Servicio,
+} from './equipo';
 
 const MINUTO = 60_000;
 const DIA = 24 * 60 * MINUTO;
@@ -16,10 +16,10 @@ const FALLOS_DE_TODOS = 40;
 const FALLOS_DE_TODOS_AL_DIA = 200;
 const MEMORIA = 30 * DIA;
 
-/** Dirección que pone Netlify (el visitante no la puede inventar). En IPv6, la red completa: cada aparato cambia el final. */
-const origenDe = ({ headers }: Peticion): string => {
-  const ip = (headers['x-nf-client-connection-ip'] ?? '').trim().toLowerCase();
-  if (!ip) return 'desconocido';
+/** Dirección que pone Cloudflare (el visitante no la puede inventar). En IPv6, la red completa: cada aparato cambia el final. */
+const origenDe = ({ request }: Peticion): string => {
+  const ip = (request.headers.get('cf-connecting-ip') ?? '').trim().toLowerCase();
+  if (!ip) throw new Fallo('falta la dirección del visitante'); // sin ella, todos compartirían el mismo freno
   if (!ip.includes(':') || ip.includes('.')) return ip;
   const [inicio = '', final] = ip.split('::');
   const grupos = inicio.split(':').filter(Boolean);
@@ -49,26 +49,26 @@ const frenado = async (db: Servicio, origen: string): Promise<{ alto: boolean; c
 };
 
 /** Enlace de entrada generado y gastado aquí mismo: no se envía ningún correo ni hay contraseña que guardar. */
-const abrirSesion = async (db: Servicio, rol: FilaRol) => {
+const abrirSesion = async (db: Servicio, env: Entorno, rol: FilaRol) => {
   const { email } = await cuentaDeRol(db, rol);
   // Cada enlace nuevo anula el anterior: si dos tabletas entran a la vez con el mismo rol, se repite.
   for (let vuelta = 0; vuelta < 4; vuelta += 1) {
     const enlace = await db.auth.admin.generateLink({ type: 'magiclink', email: email ?? '' });
     exige(enlace.error, 'preparar la sesión');
-    const { data } = await servicio().auth.verifyOtp({ type: 'magiclink', token_hash: enlace.data.properties?.hashed_token ?? '' });
+    const { data } = await servicio(env).auth.verifyOtp({ type: 'magiclink', token_hash: enlace.data.properties?.hashed_token ?? '' });
     if (data.session && data.user?.id === rol.id) return data.session;
     await new Promise(seguir => setTimeout(seguir, 100 + Math.random() * 300));
   }
   throw new Fallo('abrir la sesión');
 };
 
-export const handler = protegida('acceso', async peticion => {
-  if (peticion.httpMethod !== 'POST') return respuesta(405, { message: 'Método no permitido' });
+export const atender = protegida('acceso', async peticion => {
+  if (peticion.request.method !== 'POST') return respuesta(405, { message: 'Método no permitido' });
   if (!mismoOrigen(peticion)) return respuesta(403, { message: 'Origen no permitido' });
-  const { pin } = leerCuerpo(peticion);
+  const { pin } = await leerCuerpo(peticion);
   if (!esCodigo(pin)) return respuesta(400, { message: 'El código tiene 6 números' });
 
-  const db = servicio();
+  const db = servicio(peticion.env);
   const origen = origenDe(peticion);
   // El intento se anota ANTES de contar: muchas peticiones a la vez no se saltan el freno.
   const intento = await db.from('intentos_acceso').insert({ origen }).select('id').single<{ id: number }>();
@@ -89,7 +89,7 @@ export const handler = protegida('acceso', async peticion => {
   if (!rol) return respuesta(401, { message: 'PIN invalide' });
 
   await olvidarIntento();
-  const { access_token, refresh_token } = await abrirSesion(db, rol);
+  const { access_token, refresh_token } = await abrirSesion(db, peticion.env, rol);
   if (!conocido) {
     exige((await db.from('intentos_acceso').delete().lt('creado', new Date(Date.now() - MEMORIA).toISOString())).error, 'limpiar intentos');
     exige((await db.from('intentos_acceso').insert({ origen: `bien:${origen}` })).error, 'anotar la entrada');

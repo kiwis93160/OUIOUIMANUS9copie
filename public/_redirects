@@ -1,0 +1,27 @@
+# Cloudflare Pages. Lo que no está aquí y no es un archivo abre la página del cliente (index.html), sin regla general.
+# Dirección vieja de pedidos.
+/commande-client / 301
+/commande-client/ / 301
+# Aplicación del equipo (app.html, que Cloudflare sirve como /app). Misma lista que STAFF_PATHS en vite.config.ts,
+# con y sin barra al final.
+/login /app 200
+/login/ /app 200
+/dashboard /app 200
+/dashboard/ /app 200
+/ventes /app 200
+/ventes/ /app 200
+/commande/* /app 200
+/cocina /app 200
+/cocina/ /app 200
+/para-llevar /app 200
+/para-llevar/ /app 200
+/produits /app 200
+/produits/ /app 200
+/ingredients /app 200
+/ingredients/ /app 200
+/promotions /app 200
+/promotions/ /app 200
+/resume-ventes /app 200
+/resume-ventes/ /app 200
+/site-customizer /app 200
+/site-customizer/ /app 200

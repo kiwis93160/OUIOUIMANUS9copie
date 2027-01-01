@@ -3,7 +3,7 @@
 import {
   esCodigo, esCodigoFacil, exige, leerCuerpo, mismoCodigo, mismoOrigen, protegida, puedeSitio, respuesta, rolDeLaSesion, servicio,
   type FilaRol, type FilaRolConCodigo, type Servicio,
-} from '../comun/equipo';
+} from './equipo';
 
 const COLUMNAS = 'id, name, permissions';
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -23,21 +23,21 @@ const cerrarSesiones = async (db: Servicio, rolId: string) => {
   if (error && error.status !== 404) exige(error, 'cerrar las sesiones del rol');
 };
 
-export const handler = protegida('roles', async peticion => {
+export const atender = protegida('roles', async peticion => {
   if (!mismoOrigen(peticion)) return respuesta(403, { message: 'Origen no permitido' });
-  const db = servicio();
-  const sesion = await rolDeLaSesion(db, peticion.headers.authorization);
+  const db = servicio(peticion.env);
+  const sesion = await rolDeLaSesion(db, peticion.request.headers.get('authorization') ?? undefined);
   if (!sesion) return respuesta(401, { message: 'Tu sesión terminó. Ingresa otra vez.' });
   if (!puedeSitio(sesion.rol)) return respuesta(403, { message: 'Tu rol no puede administrar los roles.' });
 
-  const metodo = peticion.httpMethod;
+  const metodo = peticion.request.method;
   if (metodo === 'GET') {
     const { data, error } = await db.from('roles').select(COLUMNAS).order('name');
     exige(error, 'listar los roles');
     return respuesta(200, { data });
   }
 
-  const id = peticion.queryStringParameters?.id?.toLowerCase() ?? '';
+  const id = new URL(peticion.request.url).searchParams.get('id')?.toLowerCase() ?? '';
   if (!['POST', 'PATCH', 'DELETE'].includes(metodo)) return respuesta(405, { message: 'Método no permitido' });
   const actuales = await db.from('roles').select(`${COLUMNAS}, pin`).returns<FilaRolConCodigo[]>();
   exige(actuales.error, 'leer los roles');
@@ -57,7 +57,7 @@ export const handler = protegida('roles', async peticion => {
     return respuesta(200, {});
   }
 
-  const entrada = leerCuerpo(peticion);
+  const entrada = await leerCuerpo(peticion);
   const cambios: { name?: string; pin?: string; permissions?: Record<string, string> } = {};
   if (entrada.name !== undefined) {
     const nombre = typeof entrada.name === 'string' ? entrada.name.trim() : '';
@@ -74,7 +74,7 @@ export const handler = protegida('roles', async peticion => {
     if (!esCodigo(pin)) return respuesta(400, { message: 'El código tiene 6 números.' });
     if (esCodigoFacil(pin)) return respuesta(400, { message: 'Ese código es muy fácil de adivinar. Elige otro.' });
     if (todos.some(r => r.id !== id && mismoCodigo(r.pin, pin))) return respuesta(409, { message: 'Ese código ya se usa. Elige otro.' });
-    if (!rol || !mismoCodigo(rol.pin, pin)) cambios.pin = pin;
+    cambios.pin = pin; // aunque sea el mismo: guardarlo otra vez cierra las sesiones, por si la primera vez se cortó
   }
 
   if (metodo === 'POST' && (!cambios.name || !cambios.pin)) return respuesta(400, { message: 'Faltan el nombre o el código.' });
@@ -90,7 +90,7 @@ export const handler = protegida('roles', async peticion => {
   if (error?.code === '23505') return respuesta(409, { message: 'Ese código ya se usa. Elige otro.' });
   exige(error, 'guardar el rol');
 
-  // Código nuevo: los aparatos que entraron con el anterior tienen que volver a entrar.
+  // Código guardado: los aparatos que entraron con el anterior tienen que volver a entrar.
   // Los permisos no lo necesitan: la base los lee en cada consulta.
   if (rol && cambios.pin) {
     if (propio) exige((await db.auth.admin.signOut(sesion.token, 'others')).error, 'cerrar las otras sesiones');

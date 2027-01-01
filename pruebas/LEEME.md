@@ -26,7 +26,8 @@ Con la variable `TANDA=1`, `2`… los puertos cambian (5230/5231/54381, 5240/524
 
 | Orden | Para qué |
 |---|---|
-| `node pruebas/acceso/probar-funciones.mjs` | entrada, códigos y funciones de Netlify |
+| `node pruebas/acceso/probar-funciones.mjs` | entrada, códigos y funciones `/api/acceso` y `/api/roles` |
+| `node pruebas/acceso/probar-direcciones.mjs` | cada dirección del sitio abre la página correcta (solo con `WRANGLER_DIR`) |
 | `node pruebas/acceso/probar-caja.mjs` | la caja con el rol Mesero contra las reglas de la base, y las trampas rechazadas |
 | `python pruebas/acceso/recorrido-acceso.py` | entrada del personal en Chrome (con `servir.mjs` encendido) |
 | `python pruebas/acceso/recorrido-roles.py` | qué ve y qué puede hacer cada rol, en pantalla y contra la base |

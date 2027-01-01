@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Adresses de l'application du personnel (mêmes règles que netlify.toml).
+// Adresses de l'application du personnel (mêmes règles que public/_redirects).
 const STAFF_PATHS = [
   '/login',
   '/dashboard',
@@ -46,16 +46,27 @@ const staffRoutes = (): Plugin => ({
   },
 });
 
-// Chez Netlify, une variable absente donnerait un site publié mais mort : la construction s'arrête et la nomme.
+/** Clé secrète de Supabase, nouvelle (`sb_secret_…`) ou ancienne (jeton dont le rôle est `service_role`). */
+const isSecretKey = (value: unknown): boolean => {
+  const key = String(value).trim();
+  if (key.startsWith('sb_secret_')) return true;
+  try {
+    return JSON.parse(Buffer.from(key.split('.')[1] ?? '', 'base64url').toString()).role === 'service_role';
+  } catch {
+    return false;
+  }
+};
+
+// Chez Cloudflare, une variable absente donnerait un site publié mais mort : la construction s'arrête et la nomme.
 const checkEnv = (): Plugin => ({
   name: 'check-env',
   apply: 'build',
   configResolved({ env }) {
-    if (process.env.NETLIFY !== 'true') return;
+    if (process.env.CF_PAGES !== '1') return;
     const missing = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_CLOUDINARY_CLOUD_NAME', 'VITE_CLOUDINARY_UPLOAD_PRESET'].filter(name => !env[name]?.trim());
-    if (missing.length) throw new Error(`Variables absentes chez Netlify : ${missing.join(', ')}`);
+    if (missing.length) throw new Error(`Variables absentes chez Cloudflare : ${missing.join(', ')}`);
     // Tout ce qui commence par VITE_ est lisible par n'importe quel visiteur.
-    const secret = Object.keys(env).filter(name => String(env[name]).trim().startsWith('sb_secret_'));
+    const secret = Object.keys(env).filter(name => isSecretKey(env[name]));
     if (secret.length) throw new Error(`Clé secrète dans une variable publique : ${secret.join(', ')}`);
   },
 });

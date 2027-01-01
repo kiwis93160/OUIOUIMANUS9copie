@@ -105,7 +105,9 @@ const AppRoutes: React.FC = () => (
   <Routes>
     <Route path="/" element={<RootRoute />} />
     <Route path="/login" element={<Acceso />} />
+    {/* Le fichier de l'application, ouvert directement : Cloudflare le sert sans « .html ». */}
     <Route path="/app.html" element={<Navigate to="/login" replace />} />
+    <Route path="/app" element={<Navigate to="/login" replace />} />
 
     {/* Cuisine en plein écran, hors du cadre Layout : elle porte sa propre barre. */}
     <Route

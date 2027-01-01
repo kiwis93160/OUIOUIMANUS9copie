@@ -7,7 +7,7 @@ import { CASILLA_SESION, supabase } from './supabaseClient';
 
 /**
  * Entrada del personal y administración de los roles.
- * El código se comprueba en el servidor (netlify/functions/acceso.ts) y nunca vuelve al navegador.
+ * El código se comprueba en el servidor (servidor/acceso.ts) y nunca vuelve al navegador.
  */
 
 export type MotivoAcceso = 'codigo' | 'freno' | 'sin_conexion' | 'sin_sesion' | 'servidor';
@@ -64,7 +64,7 @@ const llamar = async (ruta: string, metodo: string, cuerpo?: unknown, token?: st
   const corte = new AbortController();
   const reloj = setTimeout(() => corte.abort(), LIMITE);
   try {
-    const respuesta = await fetch(`/.netlify/functions/${ruta}`, {
+    const respuesta = await fetch(`/api/${ruta}`, {
       method: metodo,
       headers: {
         ...(cuerpo === undefined ? {} : { 'Content-Type': 'application/json' }),
